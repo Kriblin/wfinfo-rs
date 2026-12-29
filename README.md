@@ -193,6 +193,7 @@ git lfs pull
    The tag must match the `Cargo.toml` version. Tags like `v0.3.0-rc1` create pre-releases without touching the AUR.
 3. CI then:
    - builds `wfinfo-rs-<version>-x86_64-linux.tar.gz` and the cross-compiled `wfinfo-rs-<version>-x86_64-windows.zip`, uploads them to the GitLab package registry and creates the GitLab release (the tag message becomes the description);
+   - checks that the AUR packages depend on every library the Linux binary needs (`packaging/aur/check.sh`); a missing one stops the release before it is created;
    - on GitHub (tags pushed or mirrored there), creates a GitHub release with the same archives;
    - for stable tags, updates `pkgver`/checksums/`.SRCINFO` of the [`packaging/aur`](packaging/aur) PKGBUILDs and pushes them to the AUR (`packaging/aur/update.sh`).
 

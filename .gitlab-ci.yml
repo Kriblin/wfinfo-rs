@@ -69,6 +69,36 @@ test:
     - '[ -f tessdata/eng.traineddata ] || ./update.sh'
     - cargo test --workspace
 
+# Known vulnerabilities in the dependencies of Cargo.lock (RustSec advisory database). A new
+# advisory can turn up at any time, so it marks the pipeline with a warning and does not block it.
+audit:
+  stage: testing
+  needs: []
+  allow_failure: true
+  cache:
+    key: cargo-audit
+    paths:
+      - .cargo/bin/
+  script:
+    - '[ -x "$CARGO_HOME/bin/cargo-audit" ] || cargo install cargo-audit --locked'
+    - '"$CARGO_HOME/bin/cargo-audit" audit'
+
+# The AUR PKGBUILDs are only used when a release is published: check them when they change.
+aur-check:
+  stage: testing
+  image: archlinux:base-devel
+  needs: []
+  cache: []
+  rules:
+    - changes:
+        - packaging/aur/**/*
+        - .gitlab-ci.yml
+  script:
+    - pacman -Syu --noconfirm --needed namcap
+    - useradd -m builder
+    - chown -R builder:builder "$CI_PROJECT_DIR"
+    - sudo -u builder packaging/aur/check.sh
+
 release-build:
   stage: release
   extends: .system-deps
@@ -135,6 +165,36 @@ release-zip-windows:
       - dist/*.zip
       - dist/*.sha256
 
+# The packages must depend on every library the Linux binary needs, or it does not start once
+# installed. Checked with the binary of this pipeline: on the default branch, and on a tag before
+# anything is released.
+aur-check-binary:
+  stage: release
+  image: archlinux:base-devel
+  needs:
+    - job: release-build
+      optional: true
+    - job: release-tarball
+      optional: true
+  cache: []
+  retry: 1
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-.+)?$/'
+  script:
+    - pacman -Syu --noconfirm --needed namcap
+    - pacman -Fy --noconfirm
+    - useradd -m builder
+    - chown -R builder:builder "$CI_PROJECT_DIR"
+    - |
+      if [ -f target/release/wfinfo-rs ]; then
+        binary=target/release/wfinfo-rs
+      else
+        tar -xzf dist/wfinfo-rs-*-x86_64-linux.tar.gz -C /tmp
+        binary=$(echo /tmp/wfinfo-rs-*-x86_64-linux/wfinfo-rs)
+      fi
+    - sudo -u builder packaging/aur/check.sh "$binary"
+
 release:
   stage: release
   image: registry.gitlab.com/gitlab-org/release-cli:latest
@@ -142,6 +202,7 @@ release:
   needs:
     - release-tarball
     - release-zip-windows
+    - aur-check-binary
   script:
     - echo "Creating release $CI_COMMIT_TAG"
     # The release step passes the description through a shell command, where characters such
