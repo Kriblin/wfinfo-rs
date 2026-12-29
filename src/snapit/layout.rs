@@ -184,16 +184,16 @@ fn group_names(mut lines: Vec<Line>, column_center: i32) -> Vec<TextGroup> {
         .collect()
 }
 
-/// Finds the horizontal offset of the tile grid: names are centered on their tiles, so the
-/// centers of well-read lines repeat with the column pitch.
-fn column_phase(lines: &[Line], pitch: f32, scale: f32) -> Option<f32> {
+/// How far from the columns found so far a line may be to count in the next, finer fit, as a
+/// part of the column pitch.
+const COLUMN_FIT_TOLERANCES: [f32; 2] = [0.15, 0.08];
+
+/// The mean of `centers` as positions within one `pitch`, each weighted by the width of its
+/// line.
+fn mean_phase(centers: impl Iterator<Item = (f32, f32)>, pitch: f32) -> Option<f32> {
     let (mut sin, mut cos) = (0.0f32, 0.0f32);
-    for line in lines {
-        let width = line.rect.width() as f32;
-        if width < MIN_GRID_LINE_WIDTH * scale {
-            continue;
-        }
-        let angle = line.rect.center_x() as f32 / pitch * std::f32::consts::TAU;
+    for (center, width) in centers {
+        let angle = center / pitch * std::f32::consts::TAU;
         sin += angle.sin() * width;
         cos += angle.cos() * width;
     }
@@ -201,6 +201,31 @@ fn column_phase(lines: &[Line], pitch: f32, scale: f32) -> Option<f32> {
         return None;
     }
     Some(sin.atan2(cos).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * pitch)
+}
+
+/// Finds the horizontal offset of the tile grid: names are centered on their tiles, so the
+/// centers of well-read lines repeat with the column pitch.
+///
+/// Other text on the screen (the title, the panel at the side) is not on the grid and would
+/// pull the offset away from the tiles. Lines wider than a tile are left out, and the fit is
+/// repeated with only the lines near the columns found so far.
+fn column_phase(lines: &[Line], pitch: f32, scale: f32) -> Option<f32> {
+    let grid_lines: Vec<(f32, f32)> = lines
+        .iter()
+        .map(|line| (line.rect.center_x() as f32, line.rect.width() as f32))
+        .filter(|(_, width)| (MIN_GRID_LINE_WIDTH * scale..=TILE_WIDTH * scale).contains(width))
+        .collect();
+    let mut phase = mean_phase(grid_lines.iter().copied(), pitch)?;
+    for tolerance in COLUMN_FIT_TOLERANCES {
+        let near = grid_lines.iter().copied().filter(|(center, _)| {
+            let offset = (center - phase).rem_euclid(pitch);
+            offset.min(pitch - offset) <= tolerance * pitch
+        });
+        if let Some(finer) = mean_phase(near, pitch) {
+            phase = finer;
+        }
+    }
+    Some(phase)
 }
 
 /// Groups the OCR words of an inventory screenshot into item names.
@@ -425,6 +450,45 @@ mod tests {
         ];
         let names = find_names(&words, 1080);
         assert_eq!(texts(&names), ["Sagek Prime"]);
+    }
+
+    #[test]
+    fn text_outside_the_grid_does_not_move_the_columns() {
+        // Names centered on the first three columns (170, 378, 585), in two rows.
+        let mut words = Vec::new();
+        for top in [365, 587] {
+            for center in [170, 378, 585] {
+                words.push(word("Sagek", center - 62, top, 60, 16));
+                words.push(word("Prime", center + 4, top, 58, 16));
+            }
+        }
+        let alone = find_names(&words, 1080);
+        assert!(alone.iter().all(|name| name.text == "Sagek Prime"));
+
+        // The screen title, wider than a tile, and lines of the panel at the side, which are
+        // between the columns.
+        words.push(word("INVENTORY/MISCELLANEOUS", 90, 60, 311, 28));
+        for top in [300, 330] {
+            words.push(word("Ducats", 1650, top, 100, 16));
+            words.push(word("Credits", 1672, top + 500, 100, 16));
+        }
+        let names = find_names(&words, 1080);
+
+        for center in [170, 378, 585] {
+            let in_column: Vec<_> = names
+                .iter()
+                .filter(|name| name.text == "Sagek Prime")
+                .filter(|name| (name.rect.center_x() - center).abs() < 20)
+                .collect();
+            assert_eq!(in_column.len(), 2, "column at {center}");
+            for name in in_column {
+                assert!(
+                    (name.column_center - center).abs() <= 2,
+                    "column center {} for a name at {center}",
+                    name.column_center
+                );
+            }
+        }
     }
 
     fn name_at(left: i32, top: i32, right: i32, bottom: i32) -> TextGroup {
