@@ -10,3 +10,4 @@ pub mod settings;
 pub mod snapit;
 pub mod state;
 pub mod theme;
+mod tool_window;

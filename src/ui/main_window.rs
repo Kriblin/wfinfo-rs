@@ -1,10 +1,6 @@
 use std::{
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -35,6 +31,7 @@ use crate::{
             WindowCaptureState, WindowTitleState,
         },
         theme::{self, Tone, palette, widgets},
+        tool_window::ToolWindow,
     },
 };
 
@@ -55,27 +52,22 @@ pub struct MainApp {
     overlay_add_button: bool,
     /// Where those buttons add their rewards.
     reward_adds: RewardAdds,
-    settings_open: Arc<AtomicBool>,
-    settings_app: Arc<Mutex<SettingsApp>>,
+    settings_window: ToolWindow<SettingsApp>,
     database: Arc<Database>,
     inventory: InventoryState,
     /// Inventory revision the shown reward ownership was computed from.
     ownership_revision: u64,
-    inventory_open: Arc<AtomicBool>,
-    inventory_app: Arc<Mutex<InventoryApp>>,
+    inventory_window: ToolWindow<InventoryApp>,
     market: MarketHandle,
     /// The platform and crossplay setting the market prices are fetched for.
     market_platform: (MarketPlatform, bool),
-    market_open: Arc<AtomicBool>,
-    market_app: Arc<Mutex<MarketApp>>,
+    market_window: ToolWindow<MarketApp>,
     snapit_receiver: Option<mpsc::Receiver<SnapCapture>>,
-    snapit_open: Arc<AtomicBool>,
-    snapit_app: Arc<Mutex<SnapItApp>>,
+    snapit_window: ToolWindow<SnapItApp>,
     /// When the tile labels of the last Snap-it were shown, while they are visible.
     snapit_overlay_since: Option<Instant>,
     auto_add: AutoAddState,
-    auto_add_open: Arc<AtomicBool>,
-    auto_add_app: Arc<Mutex<AutoAddApp>>,
+    auto_add_window: ToolWindow<AutoAddApp>,
     last_window_check: std::time::Instant,
     /// Draws the overlays in place of egui viewports, such as on a Wayland layer surface.
     overlay_sink: Option<Arc<dyn OverlaySink>>,
@@ -127,80 +119,32 @@ fn snap_labels_on_screen(
     }
 }
 
-/// A secondary window of the app, such as the inventory.
-struct ToolWindow<A> {
-    id: &'static str,
-    title: &'static str,
-    size: [f32; 2],
-    open: Arc<AtomicBool>,
-    app: Arc<Mutex<A>>,
-    draw: fn(&mut A, &mut egui::Ui),
-}
-
-impl<A: Send + 'static> ToolWindow<A> {
-    /// Shows the window while it is open. The window lays out its own panels on a filled
-    /// background.
-    fn show(self, ctx: &egui::Context) {
-        if !self.open.load(Ordering::SeqCst) {
-            return;
-        }
-        let builder = egui::ViewportBuilder::default()
-            .with_title(self.title)
-            .with_inner_size(self.size);
-        let Self {
-            id,
-            title,
-            open,
-            app,
-            draw,
-            ..
-        } = self;
-        ctx.show_viewport_deferred(
-            egui::ViewportId::from_hash_of(id),
-            builder,
-            move |viewport_ui, _class| {
-                if viewport_ui
-                    .ctx()
-                    .input(|input| input.viewport().close_requested())
-                {
-                    open.store(false, Ordering::SeqCst);
-                    viewport_ui.ctx().request_repaint();
-                    return;
-                }
-                viewport_ui
-                    .painter()
-                    .rect_filled(viewport_ui.max_rect(), 0.0, palette::BG);
-                match app.lock() {
-                    Ok(mut app) => draw(&mut app, viewport_ui),
-                    Err(_) => {
-                        widgets::banner(
-                            viewport_ui,
-                            Tone::Error,
-                            &format!("{title} is unavailable after an internal error."),
-                        );
-                    }
-                }
-            },
-        );
-    }
+/// What the rest of the program shares with the main window.
+pub struct MainAppParts {
+    /// The rewards of each scan.
+    pub reward_receiver: mpsc::Receiver<RewardScan>,
+    pub scan: ScanStatus,
+    pub window_title_state: WindowTitleState,
+    pub window_capture_state: WindowCaptureState,
+    pub database: Arc<Database>,
+    pub inventory: InventoryState,
+    pub auto_add: AutoAddState,
+    /// The settings file, for the settings window.
+    pub config_path: PathBuf,
 }
 
 impl MainApp {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the app takes ownership of each part it runs; a struct would repeat its fields"
-    )]
-    pub fn new(
-        reward_receiver: mpsc::Receiver<RewardScan>,
-        scan: ScanStatus,
-        window_title_state: WindowTitleState,
-        window_capture_state: WindowCaptureState,
-        config: &Config,
-        database: Arc<Database>,
-        inventory: InventoryState,
-        auto_add: AutoAddState,
-        config_path: PathBuf,
-    ) -> Self {
+    pub fn new(parts: MainAppParts, config: &Config) -> Self {
+        let MainAppParts {
+            reward_receiver,
+            scan,
+            window_title_state,
+            window_capture_state,
+            database,
+            inventory,
+            auto_add,
+            config_path,
+        } = parts;
         let capture_mode = config.capture_mode.clone();
         let window_title_input = window_title_state.get();
         if capture_mode == CaptureMode::Monitor {
@@ -224,35 +168,50 @@ impl MainApp {
             overlay_active: false,
             overlay_add_button: config.overlay_add_button,
             reward_adds: RewardAdds::new(inventory.clone()),
-            settings_open: Arc::new(AtomicBool::new(false)),
-            settings_app: Arc::new(Mutex::new(SettingsApp::new(config_path))),
-            inventory_app: Arc::new(Mutex::new(InventoryApp::new(
-                Arc::clone(&database),
-                inventory.clone(),
-                market.clone(),
-            ))),
-            market_open: Arc::new(AtomicBool::new(false)),
-            market_app: Arc::new(Mutex::new(MarketApp::new(market.clone()))),
+            settings_window: ToolWindow::new(
+                "wfinfo-settings",
+                "WFinfo-rs Settings",
+                [820.0, 560.0],
+                SettingsApp::new(config_path),
+                SettingsApp::ui,
+            ),
+            inventory_window: ToolWindow::new(
+                "wfinfo-inventory",
+                "WFinfo-rs Inventory",
+                [1180.0, 740.0],
+                InventoryApp::new(Arc::clone(&database), inventory.clone(), market.clone()),
+                InventoryApp::ui,
+            ),
+            market_window: ToolWindow::new(
+                "wfinfo-market",
+                "WFinfo-rs Market",
+                [820.0, 560.0],
+                MarketApp::new(market.clone()),
+                MarketApp::ui,
+            ),
             market,
             market_platform: (config.market_platform, config.market_crossplay),
             ownership_revision: inventory.revision(),
             snapit_receiver: None,
-            snapit_open: Arc::new(AtomicBool::new(false)),
-            snapit_app: Arc::new(Mutex::new(
+            snapit_window: ToolWindow::new(
+                "wfinfo-snapit",
+                "WFinfo-rs Snap-it",
+                [820.0, 560.0],
                 SnapItApp::new(Arc::clone(&database), inventory.clone())
                     .with_hotkey(config.snapit_hotkey.clone()),
-            )),
+                SnapItApp::ui,
+            ),
             snapit_overlay_since: None,
-            auto_add_open: Arc::new(AtomicBool::new(false)),
-            auto_add_app: Arc::new(Mutex::new(AutoAddApp::new(
-                auto_add.clone(),
-                inventory.clone(),
-                Arc::clone(&database),
-            ))),
+            auto_add_window: ToolWindow::new(
+                "wfinfo-auto-add",
+                "WFinfo-rs Auto Add",
+                [560.0, 640.0],
+                AutoAddApp::new(auto_add.clone(), inventory.clone(), Arc::clone(&database)),
+                AutoAddApp::ui,
+            ),
             auto_add,
             database,
             inventory,
-            inventory_open: Arc::new(AtomicBool::new(false)),
             last_window_check: std::time::Instant::now(),
             overlay_sink: None,
             game_monitor: None,
@@ -263,27 +222,27 @@ impl MainApp {
 
     /// Sends the settings saved in the settings window to `events`, to be applied.
     pub fn set_settings_events(&self, events: mpsc::Sender<SettingsEvent>) {
-        if let Ok(mut settings) = self.settings_app.lock() {
+        if let Ok(mut settings) = self.settings_window.app.lock() {
             settings.set_events(events);
         }
     }
 
     /// Shows in the settings window how applying the saved settings went.
     pub fn show_settings_status(&self, tone: Tone, text: String) {
-        if let Ok(mut settings) = self.settings_app.lock() {
+        if let Ok(mut settings) = self.settings_window.app.lock() {
             settings.set_status(tone, text);
         }
     }
 
     /// Uses `database`, loaded again while the app runs, in every window.
     pub fn set_database(&mut self, database: Arc<Database>) {
-        if let Ok(mut app) = self.inventory_app.lock() {
+        if let Ok(mut app) = self.inventory_window.app.lock() {
             app.set_database(Arc::clone(&database));
         }
-        if let Ok(mut app) = self.snapit_app.lock() {
+        if let Ok(mut app) = self.snapit_window.app.lock() {
             app.set_database(Arc::clone(&database));
         }
-        if let Ok(mut app) = self.auto_add_app.lock() {
+        if let Ok(mut app) = self.auto_add_window.app.lock() {
             app.set_database(Arc::clone(&database));
         }
         self.database = database;
@@ -308,7 +267,7 @@ impl MainApp {
         }
         if self.snapit_hotkey != config.snapit_hotkey {
             self.snapit_hotkey.clone_from(&config.snapit_hotkey);
-            if let Ok(mut snapit) = self.snapit_app.lock() {
+            if let Ok(mut snapit) = self.snapit_window.app.lock() {
                 snapit.set_hotkey(config.snapit_hotkey.clone());
             }
         }
@@ -356,10 +315,10 @@ impl MainApp {
         else {
             return;
         };
-        if let Ok(mut app) = self.snapit_app.lock() {
+        if let Ok(mut app) = self.snapit_window.app.lock() {
             app.set_capture(capture);
         }
-        self.snapit_open.store(true, Ordering::SeqCst);
+        self.snapit_window.open();
         self.snapit_overlay_since = Some(Instant::now());
         ctx.request_repaint();
     }
@@ -433,7 +392,7 @@ impl MainApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(widgets::quiet_button("Settings")).clicked() {
                     self.ui_state.open_settings();
-                    self.settings_open.store(true, Ordering::SeqCst);
+                    self.settings_window.open();
                 }
                 let queued = self.auto_add.len();
                 let auto_add_label = if queued > 0 {
@@ -446,28 +405,28 @@ impl MainApp {
                     .on_hover_text("Add the rewards you picked to the inventory")
                     .clicked()
                 {
-                    self.auto_add_open.store(true, Ordering::SeqCst);
+                    self.auto_add_window.open();
                 }
                 if ui
                     .add(widgets::quiet_button("Market"))
                     .on_hover_text("Your warframe.market orders")
                     .clicked()
                 {
-                    self.market_open.store(true, Ordering::SeqCst);
+                    self.market_window.open();
                 }
                 if ui
                     .add(widgets::quiet_button("Snap-it"))
                     .on_hover_text("Results of the last inventory scan")
                     .clicked()
                 {
-                    self.snapit_open.store(true, Ordering::SeqCst);
+                    self.snapit_window.open();
                 }
                 if ui
                     .add(widgets::quiet_button("Inventory"))
                     .on_hover_text("Your prime parts and sets")
                     .clicked()
                 {
-                    self.inventory_open.store(true, Ordering::SeqCst);
+                    self.inventory_window.open();
                 }
             });
         });
@@ -649,51 +608,11 @@ impl MainApp {
     }
 
     fn show_tool_windows(&self, ctx: &egui::Context) {
-        ToolWindow {
-            id: "wfinfo-settings",
-            title: "WFinfo-rs Settings",
-            size: [820.0, 560.0],
-            open: Arc::clone(&self.settings_open),
-            app: Arc::clone(&self.settings_app),
-            draw: SettingsApp::ui,
-        }
-        .show(ctx);
-        ToolWindow {
-            id: "wfinfo-inventory",
-            title: "WFinfo-rs Inventory",
-            size: [1180.0, 740.0],
-            open: Arc::clone(&self.inventory_open),
-            app: Arc::clone(&self.inventory_app),
-            draw: InventoryApp::ui,
-        }
-        .show(ctx);
-        ToolWindow {
-            id: "wfinfo-auto-add",
-            title: "WFinfo-rs Auto Add",
-            size: [560.0, 640.0],
-            open: Arc::clone(&self.auto_add_open),
-            app: Arc::clone(&self.auto_add_app),
-            draw: AutoAddApp::ui,
-        }
-        .show(ctx);
-        ToolWindow {
-            id: "wfinfo-market",
-            title: "WFinfo-rs Market",
-            size: [820.0, 560.0],
-            open: Arc::clone(&self.market_open),
-            app: Arc::clone(&self.market_app),
-            draw: MarketApp::ui,
-        }
-        .show(ctx);
-        ToolWindow {
-            id: "wfinfo-snapit",
-            title: "WFinfo-rs Snap-it",
-            size: [820.0, 560.0],
-            open: Arc::clone(&self.snapit_open),
-            app: Arc::clone(&self.snapit_app),
-            draw: SnapItApp::ui,
-        }
-        .show(ctx);
+        self.settings_window.show(ctx);
+        self.inventory_window.show(ctx);
+        self.auto_add_window.show(ctx);
+        self.market_window.show(ctx);
+        self.snapit_window.show(ctx);
     }
 
     /// Sends what the overlays show now to the [`OverlaySink`], if there is one.
@@ -759,7 +678,7 @@ impl MainApp {
         show: impl FnOnce(&SnapCapture, Vec<TileLabel>) -> R,
     ) -> Option<R> {
         self.snapit_overlay_since?;
-        let snapit_app = self.snapit_app.lock().ok()?;
+        let snapit_app = self.snapit_window.app.lock().ok()?;
         let capture = snapit_app
             .capture()
             .filter(|capture| !capture.result.items.is_empty())?;
@@ -840,7 +759,7 @@ impl eframe::App for MainApp {
         }
         self.receive_snapit(ctx);
         if self.auto_add.take_pending_show() {
-            self.auto_add_open.store(true, Ordering::SeqCst);
+            self.auto_add_window.open();
             ctx.request_repaint();
         }
 
