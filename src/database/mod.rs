@@ -170,6 +170,11 @@ mod test {
             Some("Sagek Prime Blueprint")
         );
         assert_eq!(name("AkboltoLink").as_deref(), Some("Akbolto Prime Link"));
+        // Capitals and "I" for "l" in a short first word.
+        assert_eq!(
+            name("DUaIZorenPrimeBlade").as_deref(),
+            Some("Dual Zoren Prime Blade")
+        );
         // "Prime" lost: the part with "Blueprint" added is closer than the set's blueprint.
         assert_eq!(
             name("SagekBarrelBlueprint").as_deref(),

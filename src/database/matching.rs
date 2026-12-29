@@ -4,6 +4,18 @@ use crate::error::{DatabaseError, Result};
 
 use super::{Database, Item, PrimeSet, SetPart};
 
+/// Makes letters the same that OCR cannot tell apart in the game's font: a capital and its
+/// small letter, and "I" and "l". A short first word ("Dual" read as "DUaI") would otherwise
+/// have more errors than it may have.
+fn fold_lookalikes(text: &str) -> String {
+    text.chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            'l' => 'i',
+            other => other,
+        })
+        .collect()
+}
+
 impl Database {
     pub fn find_item(&self, needle: &str, threshold: Option<usize>) -> Option<&Item> {
         let needle_clean = needle.replace([' ', '\n'], "");
@@ -53,10 +65,11 @@ impl Database {
                     .chars()
                     .filter(char::is_ascii_alphabetic)
                     .collect();
+                let first_word = fold_lookalikes(&first_word);
                 // A stray letter from the item art may come first.
                 let first_word_matches = (0..=2).any(|skip| {
                     let prefix: String = needle.chars().skip(skip).take(first_word.len()).collect();
-                    levenshtein(&first_word, &prefix) <= first_word.len() / 3
+                    levenshtein(&first_word, &fold_lookalikes(&prefix)) <= first_word.len() / 3
                 });
                 if !first_word_matches {
                     return None;
