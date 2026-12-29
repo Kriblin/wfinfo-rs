@@ -7,7 +7,7 @@ use crate::{
     inventory::Ownership,
     ui::{
         snapit::{TileLabel, draw_tile_labels},
-        state::{InventoryState, StatusView},
+        state::{AddTarget, InventoryState, RewardAdds, StatusView},
         theme::{
             self, Tone, palette,
             widgets::{self, CardStyle},
@@ -131,17 +131,110 @@ pub fn card_positions(anchors: &[egui::Pos2], screen: egui::Rect) -> Vec<egui::P
         .collect()
 }
 
+/// Side of the square button on an overlay card that adds its reward to the inventory, in
+/// points.
+const ADD_BUTTON_SIZE: f32 = 28.0;
+
+/// Where the add button of the overlay card at `card` (its top-left corner) is: in the card's
+/// top-right corner. The place is fixed, so it is known without laying out the card.
+pub fn add_button_rect(card: egui::Pos2) -> egui::Rect {
+    let margin = CardStyle::default().margin;
+    egui::Rect::from_min_size(
+        egui::pos2(
+            card.x + REWARD_CARD_WIDTH - margin - ADD_BUTTON_SIZE,
+            card.y + margin,
+        ),
+        egui::Vec2::splat(ADD_BUTTON_SIZE),
+    )
+}
+
+/// The add button of each reward that has one, for overlay cards at `positions`: the index of
+/// the reward and the button in the coordinates of the positions. Only parts of a prime set are
+/// counted in the inventory, so only they have a button.
+pub fn add_button_rects(rewards: &[Reward], positions: &[egui::Pos2]) -> Vec<(usize, egui::Rect)> {
+    rewards
+        .iter()
+        .zip(positions)
+        .enumerate()
+        .filter(|(_, (reward, _))| reward.ownership.is_some())
+        .map(|(index, (_, position))| (index, add_button_rect(*position)))
+        .collect()
+}
+
+/// Draws the add button of an overlay card over `rect`: a "+", lit while the mouse is on it
+/// (`hovered`), or a "✓" once the reward was `added`.
+///
+/// It is only painted: the overlays take no clicks, [`RewardAdds`] is told about them.
+fn add_button(ui: &egui::Ui, rect: egui::Rect, added: bool, hovered: bool) {
+    let (fill, stroke, text, glyph) = if added {
+        (palette::RAISED, palette::HAIRLINE, palette::GREEN, "✓")
+    } else if hovered {
+        (palette::GOLD, palette::GOLD, palette::ON_GOLD, "+")
+    } else {
+        (
+            palette::RAISED_HOVER,
+            palette::HAIRLINE_STRONG,
+            palette::TEXT,
+            "+",
+        )
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        4.0,
+        fill,
+        egui::Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        theme::body(18.0),
+        text,
+    );
+}
+
+/// The add buttons of overlay cards: where their rewards are added, and the scan the rewards
+/// are from.
+pub struct AddButtons<'a> {
+    pub adds: &'a RewardAdds,
+    /// When the scan found the rewards.
+    pub scan: Instant,
+}
+
 /// Draws each of `rewards` as an overlay card with its top-left corner at the matching
-/// position, in the coordinates of `ui`.
-pub fn draw_placed_rewards(ui: &mut egui::Ui, rewards: &[Reward], positions: &[egui::Pos2]) {
+/// position, in the coordinates of `ui`. With `buttons`, the cards of prime parts get the
+/// button that adds the part to the inventory, at [`add_button_rect`].
+pub fn draw_placed_rewards(
+    ui: &mut egui::Ui,
+    rewards: &[Reward],
+    positions: &[egui::Pos2],
+    buttons: Option<&AddButtons<'_>>,
+) {
     for (index, (reward, position)) in rewards.iter().zip(positions).enumerate() {
         let rect =
             egui::Rect::from_min_size(*position, egui::vec2(REWARD_CARD_WIDTH, REWARD_CARD_HEIGHT));
+        let buttons = buttons.filter(|_| reward.ownership.is_some());
         ui.push_id(index, |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                reward_card(ui, reward, RewardListStyle::Overlay, None);
+                reward_card(
+                    ui,
+                    reward,
+                    RewardListStyle::Overlay,
+                    None,
+                    buttons.is_some(),
+                );
             });
         });
+        if let Some(buttons) = buttons {
+            add_button(
+                ui,
+                add_button_rect(*position),
+                buttons.adds.is_added(buttons.scan, index),
+                buttons.adds.is_hovered(buttons.scan, index),
+            );
+        }
     }
 }
 
@@ -155,6 +248,11 @@ pub struct OverlayScene {
     pub rewards: Vec<Reward>,
     /// Where the reward cards go.
     pub reward_placement: RewardPlacement,
+    /// When the scan found the rewards, while they are shown.
+    pub rewards_at: Option<Instant>,
+    /// Whether the reward cards of prime parts have a button that adds the part to the
+    /// inventory.
+    pub add_buttons: bool,
     /// The Snap-it tile labels.
     pub snapit: Option<SnapLabels>,
     /// The monitor the game is on, where the overlays go. `None` if it is not known.
@@ -195,6 +293,8 @@ impl OverlayScene {
 pub struct OverlayUi {
     /// Whether the overlays are on.
     pub enabled: bool,
+    /// Whether the reward cards have a button that adds the reward to the inventory.
+    pub add_buttons: bool,
     /// The Snap-it tile labels, while they are shown.
     pub snapit: Option<SnapLabels>,
     /// The monitor the game is on. `None` if it is not known.
@@ -252,7 +352,7 @@ pub fn compose_scene(
     }
     let mut next = status.next_change;
     let status = status.shows_in_game().then_some(status);
-    let (rewards, reward_placement) = rewards
+    let (rewards, reward_placement, rewards_at) = rewards
         .and_then(|shown| {
             let remaining =
                 REWARD_OVERLAY_TIMEOUT.checked_sub(now.saturating_duration_since(shown.at))?;
@@ -260,12 +360,18 @@ pub fn compose_scene(
         })
         .map_or_else(Default::default, |(shown, remaining)| {
             next = Some(next.map_or(remaining, |next| next.min(remaining)));
-            (shown.rewards.clone(), shown.placement.clone())
+            (
+                shown.rewards.clone(),
+                shown.placement.clone(),
+                Some(shown.at),
+            )
         });
     let scene = OverlayScene {
         status,
         rewards,
         reward_placement,
+        rewards_at,
+        add_buttons: ui.add_buttons,
         snapit: ui.snapit.clone(),
         monitor: ui.monitor.clone(),
     };
@@ -290,9 +396,84 @@ fn to_surface(
     }
 }
 
+/// The top-left corner of each reward card of `scene` on a surface of size `screen`, in points,
+/// that covers `monitor` (see [`draw_scene`]).
+fn scene_card_positions(
+    scene: &OverlayScene,
+    screen: egui::Vec2,
+    monitor: Option<&XMonitor>,
+) -> Vec<egui::Pos2> {
+    let placement = &scene.reward_placement;
+    let anchors: Vec<egui::Pos2> = placement
+        .anchors
+        .iter()
+        .map(|anchor| to_surface(*anchor, monitor, screen, placement.scale))
+        .collect();
+    card_positions(
+        &anchors,
+        egui::Rect::from_min_size(egui::Pos2::ZERO, screen),
+    )
+}
+
+/// Where a point of a surface of size `screen` (in points) that covers `monitor` is in X pixels:
+/// the reverse of [`to_surface`].
+fn from_surface(
+    point: egui::Pos2,
+    monitor: Option<&XMonitor>,
+    screen: egui::Vec2,
+    scale: f32,
+) -> egui::Pos2 {
+    match monitor.filter(|_| screen.x > 0.0 && screen.y > 0.0) {
+        Some(monitor) => egui::pos2(
+            point.x * monitor.width as f32 / screen.x + monitor.x as f32,
+            point.y * monitor.height as f32 / screen.y + monitor.y as f32,
+        ),
+        None => (point.to_vec2() * scale.max(0.1)).to_pos2(),
+    }
+}
+
+/// The add buttons [`draw_scene`] draws, where they are on the screen (see
+/// [`RewardAdds::show_buttons`]).
+#[cfg_attr(
+    all(
+        not(test),
+        not(all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ))
+    ),
+    expect(
+        dead_code,
+        reason = "only the Wayland layer-shell overlay and the tests use it"
+    )
+)]
+pub fn scene_add_targets(
+    scene: &OverlayScene,
+    screen: egui::Vec2,
+    monitor: Option<&XMonitor>,
+) -> Vec<AddTarget> {
+    if !scene.add_buttons {
+        return Vec::new();
+    }
+    let scale = scene.reward_placement.scale;
+    let positions = scene_card_positions(scene, screen, monitor);
+    add_button_rects(&scene.rewards, &positions)
+        .into_iter()
+        .map(|(index, rect)| AddTarget {
+            index,
+            item_name: scene.rewards[index].item_name.clone(),
+            rect: egui::Rect::from_min_max(
+                from_surface(rect.min, monitor, screen, scale),
+                from_surface(rect.max, monitor, screen, scale),
+            ),
+        })
+        .collect()
+}
+
 /// Draws `scene` on a surface that covers a whole monitor of size `screen`, in points.
 /// `monitor` is the game's monitor when the surface is on it, and `None` when the surface is on
-/// some other output (such as when the game's monitor is not known).
+/// some other output (such as when the game's monitor is not known). The add buttons of the
+/// reward cards show what `adds` knows; [`scene_add_targets`] gives where they are.
 ///
 /// The areas do not fade in: the surface is drawn only when the scene changes or egui asks, so a
 /// fade would only add frames.
@@ -308,6 +489,7 @@ pub fn draw_scene(
     scene: &OverlayScene,
     screen: egui::Vec2,
     monitor: Option<&XMonitor>,
+    adds: Option<&RewardAdds>,
 ) {
     let ctx = ui.ctx().clone();
 
@@ -324,23 +506,18 @@ pub fn draw_scene(
     }
 
     if !scene.rewards.is_empty() {
-        let placement = &scene.reward_placement;
-        let anchors: Vec<egui::Pos2> = placement
-            .anchors
-            .iter()
-            .map(|anchor| to_surface(*anchor, monitor, screen, placement.scale))
-            .collect();
-        let positions = card_positions(
-            &anchors,
-            egui::Rect::from_min_size(egui::Pos2::ZERO, screen),
-        );
+        let positions = scene_card_positions(scene, screen, monitor);
+        let buttons = adds
+            .zip(scene.rewards_at)
+            .filter(|_| scene.add_buttons)
+            .map(|(adds, scan)| AddButtons { adds, scan });
         // One area over the whole surface, so the cards are drawn above the Snap-it labels.
         egui::Area::new(egui::Id::unique("wfinfo-overlay-rewards"))
             .fixed_pos(egui::Pos2::ZERO)
             .fade_in(false)
             .interactable(false)
             .show(&ctx, |ui| {
-                draw_placed_rewards(ui, &scene.rewards, &positions);
+                draw_placed_rewards(ui, &scene.rewards, &positions, buttons.as_ref());
             });
     }
 
@@ -369,7 +546,7 @@ pub fn draw_reward_list(ui: &mut egui::Ui, rewards: &[Reward], inventory: Option
             ui.spacing_mut().item_spacing.x = spacing;
             for (index, reward) in row.iter().enumerate() {
                 ui.push_id(row_index * columns + index, |ui| {
-                    reward_card(ui, reward, RewardListStyle::MainWindow, inventory);
+                    reward_card(ui, reward, RewardListStyle::MainWindow, inventory, false);
                 });
             }
         });
@@ -394,11 +571,14 @@ pub(crate) fn ownership_text(ownership: &Ownership) -> String {
 }
 
 /// One reward: value first, then the name, then what the inventory says about it.
+///
+/// `add_button` keeps the place of the overlay's add button free (see [`add_button_rect`]).
 fn reward_card(
     ui: &mut egui::Ui,
     reward: &Reward,
     style: RewardListStyle,
     inventory: Option<&InventoryState>,
+    add_button: bool,
 ) {
     let mut card = if reward.is_best {
         CardStyle::highlighted(palette::GOLD)
@@ -422,6 +602,10 @@ fn reward_card(
             };
             widgets::platinum(ui, reward.platinum, 26.0, color);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if add_button {
+                    ui.set_min_height(ADD_BUTTON_SIZE);
+                    ui.add_space(ADD_BUTTON_SIZE + 6.0);
+                }
                 widgets::ducats(ui, reward.ducats, 14.0, palette::TEXT);
             });
         });
@@ -662,6 +846,124 @@ mod tests {
         let (scene, next) = compose_scene(&ui, Some(&shown), waiting, expired);
         assert!(scene.is_empty());
         assert_eq!(next, None);
+    }
+
+    fn prime_part(name: &str) -> Reward {
+        Reward {
+            ownership: Some(Ownership {
+                owned: 0,
+                required: 1,
+                set_mastered: false,
+            }),
+            ..reward(name)
+        }
+    }
+
+    #[test]
+    fn add_button_is_inside_its_card() {
+        let card = egui::pos2(497.0, 491.0);
+        let card_rect =
+            egui::Rect::from_min_size(card, egui::vec2(REWARD_CARD_WIDTH, REWARD_CARD_HEIGHT));
+        let button = add_button_rect(card);
+        assert!(card_rect.contains_rect(button), "{button:?}");
+        assert_eq!(button.size(), egui::Vec2::splat(ADD_BUTTON_SIZE));
+    }
+
+    #[test]
+    fn only_prime_parts_have_an_add_button() {
+        let rewards = [reward("Forma Blueprint"), prime_part("Afuris Prime Barrel")];
+        let positions = [egui::pos2(0.0, 0.0), egui::pos2(242.0, 0.0)];
+        assert_eq!(
+            add_button_rects(&rewards, &positions),
+            vec![(1, add_button_rect(positions[1]))]
+        );
+    }
+
+    #[test]
+    fn scene_buttons_follow_the_switch_and_the_rewards() {
+        use crate::ui::state::ScanStage;
+        let mut ui = OverlayUi {
+            enabled: true,
+            add_buttons: true,
+            ..OverlayUi::default()
+        };
+        let at = Instant::now();
+        let shown = ShownRewards {
+            rewards: vec![prime_part("Afuris Prime Barrel"), reward("Forma Blueprint")],
+            placement: RewardPlacement {
+                anchors: vec![egui::pos2(597.0, 491.0), egui::pos2(839.0, 491.0)],
+                scale: 1.0,
+            },
+            at,
+        };
+        let waiting = status(ScanStage::Waiting, None);
+        let screen = egui::vec2(1920.0, 1080.0);
+
+        let (scene, _) = compose_scene(&ui, Some(&shown), waiting.clone(), at);
+        assert!(scene.add_buttons);
+        assert_eq!(scene.rewards_at, Some(at));
+        assert_eq!(
+            scene_add_targets(&scene, screen, None),
+            vec![AddTarget {
+                index: 0,
+                item_name: "Afuris Prime Barrel".to_string(),
+                rect: add_button_rect(egui::pos2(497.0, 491.0)),
+            }]
+        );
+
+        // Once the cards are gone, so are the buttons.
+        let expired = at + REWARD_OVERLAY_TIMEOUT;
+        let (scene, _) = compose_scene(&ui, Some(&shown), waiting.clone(), expired);
+        assert_eq!(scene.rewards_at, None);
+        assert!(scene_add_targets(&scene, screen, None).is_empty());
+
+        ui.add_buttons = false;
+        let (scene, _) = compose_scene(&ui, Some(&shown), waiting, at);
+        assert!(scene_add_targets(&scene, screen, None).is_empty());
+    }
+
+    #[test]
+    fn scene_buttons_are_reported_in_x_pixels() {
+        // A 2x monitor to the right of another: the surface is 1920 points wide, the mouse is
+        // reported in the 3840 X pixels after the first monitor's 1920.
+        let monitor = XMonitor {
+            name: "DP-2".to_string(),
+            x: 1920,
+            y: 0,
+            width: 3840,
+            height: 2160,
+        };
+        let screen = egui::vec2(1920.0, 1080.0);
+        let scene = OverlayScene {
+            rewards: vec![prime_part("Afuris Prime Barrel")],
+            reward_placement: RewardPlacement {
+                anchors: vec![egui::pos2(1920.0 + 1194.0, 982.0)],
+                scale: 2.0,
+            },
+            add_buttons: true,
+            ..OverlayScene::default()
+        };
+        // The card is at (497, 491) points on the surface.
+        let on_surface = add_button_rect(egui::pos2(497.0, 491.0));
+        let targets = scene_add_targets(&scene, screen, Some(&monitor));
+        assert_eq!(targets.len(), 1);
+        assert_eq!(
+            targets[0].rect,
+            egui::Rect::from_min_max(
+                egui::pos2(1920.0 + on_surface.min.x * 2.0, on_surface.min.y * 2.0),
+                egui::pos2(1920.0 + on_surface.max.x * 2.0, on_surface.max.y * 2.0),
+            )
+        );
+        let point = egui::pos2(659.0, 501.0);
+        assert_eq!(
+            to_surface(
+                from_surface(point, Some(&monitor), screen, 2.0),
+                Some(&monitor),
+                screen,
+                2.0
+            ),
+            point
+        );
     }
 
     #[test]

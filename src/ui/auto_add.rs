@@ -107,7 +107,7 @@ impl AutoAddEntry {
 /// Whether clicks on the reward screen can be seen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClickTracking {
-    /// The listener has not started (auto add was never on).
+    /// The listener has not started: neither auto add nor an add button needed it yet.
     Off,
     Active,
     /// The listener failed, for example on native Wayland. Selections stay on the best pick.
@@ -128,15 +128,18 @@ pub struct AutoAddState {
     enabled: Arc<AtomicBool>,
     inner: Arc<Mutex<Inner>>,
     repaint: Arc<OnceLock<egui::Context>>,
-    /// Starts the click listener, once, the first time auto add is enabled.
-    click_watcher: fn(AutoAddState),
+    /// Starts the click listener, once, the first time it is needed.
+    click_watcher: Arc<dyn Fn(AutoAddState) + Send + Sync>,
     click_watcher_started: Arc<Once>,
 }
 
 impl AutoAddState {
     /// `click_watcher` starts listening for clicks and reports them with [`Self::click`]. It is
-    /// called once, when auto add is first enabled.
-    pub fn new(enabled: bool, click_watcher: fn(AutoAddState)) -> Self {
+    /// called once, when auto add is first enabled or [`Self::start_click_watcher`] is called.
+    pub fn new(
+        enabled: bool,
+        click_watcher: impl Fn(AutoAddState) + Send + Sync + 'static,
+    ) -> Self {
         let state = Self {
             enabled: Arc::new(AtomicBool::new(false)),
             inner: Arc::new(Mutex::new(Inner {
@@ -145,7 +148,7 @@ impl AutoAddState {
                 pending_show: false,
             })),
             repaint: Arc::new(OnceLock::new()),
-            click_watcher,
+            click_watcher: Arc::new(click_watcher),
             click_watcher_started: Arc::new(Once::new()),
         };
         state.set_enabled(enabled);
@@ -183,13 +186,19 @@ impl AutoAddState {
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::SeqCst);
         if enabled {
-            let state = self.clone();
-            self.click_watcher_started
-                .call_once(|| (self.click_watcher)(state));
+            self.start_click_watcher();
         }
         if let Some(ctx) = self.repaint.get() {
             ctx.request_repaint();
         }
+    }
+
+    /// Starts the click listener unless it runs already. The add buttons of the overlay reward
+    /// cards need it while auto add is off; auto add ignores the clicks then.
+    pub fn start_click_watcher(&self) {
+        let state = self.clone();
+        self.click_watcher_started
+            .call_once(|| (self.click_watcher)(state));
     }
 
     pub fn set_click_tracking(&self, tracking: ClickTracking) {
@@ -782,6 +791,8 @@ mod tests {
         state.set_enabled(true);
         state.set_enabled(false);
         state.set_enabled(true);
+        // The add buttons ask for it too.
+        state.start_click_watcher();
         assert_eq!(STARTS.load(Ordering::SeqCst), 1);
     }
 }

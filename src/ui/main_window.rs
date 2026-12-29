@@ -24,18 +24,18 @@ use crate::{
         inventory::InventoryApp,
         market::MarketApp,
         overlay::{
-            OverlaySink, OverlayState, OverlayUi, REWARD_CARD_HEIGHT, REWARD_CARD_WIDTH,
-            REWARD_OVERLAY_TIMEOUT, RewardPlacement, RewardScan, STATUS_PILL_SIZE, ShownRewards,
-            SnapLabels, card_positions, draw_placed_rewards, draw_reward_list, refresh_ownership,
-            status_pill_position,
+            AddButtons, OverlaySink, OverlayState, OverlayUi, REWARD_CARD_HEIGHT,
+            REWARD_CARD_WIDTH, REWARD_OVERLAY_TIMEOUT, Reward, RewardPlacement, RewardScan,
+            STATUS_PILL_SIZE, ShownRewards, SnapLabels, add_button_rects, card_positions,
+            draw_placed_rewards, draw_reward_list, refresh_ownership, status_pill_position,
         },
         settings::{SettingsApp, SettingsEvent},
         snapit::{
             SnapCapture, SnapItApp, TileLabel, draw_tile_labels, overlay_bounds, tile_labels,
         },
         state::{
-            InventoryState, LastCaptureState, LogWatch, MainUiState, ScanStatus,
-            WindowCaptureState, WindowTitleState,
+            AddTarget, InventoryState, LastCaptureState, LogWatch, MainUiState, RewardAdds,
+            ScanStatus, WindowCaptureState, WindowTitleState,
         },
         theme::{self, Tone, palette, widgets},
     },
@@ -54,6 +54,10 @@ pub struct MainApp {
     snapit_hotkey: String,
     overlay_enabled: bool,
     overlay_active: bool,
+    /// Whether the overlay reward cards may have a button that adds the reward to the inventory.
+    overlay_add_button: bool,
+    /// Where those buttons add their rewards.
+    reward_adds: RewardAdds,
     settings_open: Arc<AtomicBool>,
     settings_app: Arc<Mutex<SettingsApp>>,
     database: Arc<Database>,
@@ -82,6 +86,35 @@ pub struct MainApp {
     game_monitor: Option<XMonitor>,
     /// Whether the user was told that the overlay sink stopped.
     overlay_sink_failure_shown: bool,
+}
+
+/// The reward overlay window, to repaint it.
+fn reward_overlay_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("wfinfo-overlay")
+}
+
+/// How often the reward overlay window looks whether its add buttons changed: the mouse is
+/// reported from another thread, which cannot repaint the window.
+const ADD_BUTTON_REPAINT: Duration = Duration::from_millis(50);
+
+/// The add buttons of the reward overlay window at `position` (in global points) with the cards
+/// at `cards`, on the screen in X pixels at `scale` X pixels per point.
+fn window_add_targets(
+    rewards: &[Reward],
+    cards: &[egui::Pos2],
+    position: egui::Pos2,
+    scale: f32,
+) -> Vec<AddTarget> {
+    let scale = scale.max(0.1);
+    let on_screen = |point: egui::Pos2| ((position + point.to_vec2()).to_vec2() * scale).to_pos2();
+    add_button_rects(rewards, cards)
+        .into_iter()
+        .map(|(index, rect)| AddTarget {
+            index,
+            item_name: rewards[index].item_name.clone(),
+            rect: egui::Rect::from_min_max(on_screen(rect.min), on_screen(rect.max)),
+        })
+        .collect()
 }
 
 /// A transparent, click-through window that stays above the game.
@@ -259,6 +292,8 @@ impl MainApp {
             snapit_hotkey: config.snapit_hotkey.clone(),
             overlay_enabled: true,
             overlay_active: false,
+            overlay_add_button: config.overlay_add_button,
+            reward_adds: RewardAdds::new(inventory.clone()),
             settings_open: Arc::new(AtomicBool::new(false)),
             settings_app: Arc::new(Mutex::new(SettingsApp::new(config_path))),
             inventory_app: Arc::new(Mutex::new(InventoryApp::new(
@@ -347,6 +382,7 @@ impl MainApp {
             }
         }
         self.scan_hotkey.clone_from(&config.hotkey);
+        self.overlay_add_button = config.overlay_add_button;
         let market_platform = (config.market_platform, config.market_crossplay);
         if self.market_platform != market_platform {
             self.market_platform = market_platform;
@@ -365,6 +401,12 @@ impl MainApp {
     /// Draws the overlays with `sink` instead of in egui viewports.
     pub fn with_overlay_sink(mut self, sink: Arc<dyn OverlaySink>) -> Self {
         self.overlay_sink = Some(sink);
+        self
+    }
+
+    /// Adds rewards from the overlay cards with `adds`, which an [`OverlaySink`] shares.
+    pub fn with_reward_adds(mut self, adds: RewardAdds) -> Self {
+        self.reward_adds = adds;
         self
     }
 
@@ -392,13 +434,22 @@ impl MainApp {
     }
 
     /// Recomputes reward ownership if the inventory changed since it was last computed.
-    fn sync_ownership(&mut self) {
+    /// Returns whether it did.
+    fn sync_ownership(&mut self) -> bool {
         let revision = self.inventory.revision();
         if revision == self.ownership_revision {
-            return;
+            return false;
         }
         self.ownership_revision = revision;
         self.refresh_ownership();
+        true
+    }
+
+    /// Whether the overlay reward cards have a button that adds the reward to the inventory.
+    ///
+    /// Not while auto add queues the rewards, so that none is counted twice.
+    fn add_buttons_shown(&self) -> bool {
+        self.overlay_add_button && !self.auto_add.is_enabled()
     }
 
     /// Recomputes what is owned of the shown rewards.
@@ -744,6 +795,7 @@ impl MainApp {
         };
         OverlayUi {
             enabled: self.overlay_enabled,
+            add_buttons: self.add_buttons_shown(),
             snapit,
             monitor: self.game_monitor.clone(),
         }
@@ -813,16 +865,43 @@ impl MainApp {
             let overlay_builder = overlay_viewport("WFinfo-rs Overlay")
                 .with_position(position)
                 .with_inner_size(size);
+            let adds = self
+                .overlay_state
+                .last_update
+                .filter(|_| self.add_buttons_shown())
+                .map(|at| (self.reward_adds.clone(), at));
+            // The window takes no clicks: the mouse listener is told where the buttons are.
+            match &adds {
+                Some((adds, at)) => adds.show_buttons(
+                    *at,
+                    *at + REWARD_OVERLAY_TIMEOUT,
+                    window_add_targets(
+                        &rewards,
+                        &cards,
+                        position,
+                        self.overlay_state.placement.scale,
+                    ),
+                ),
+                None => self.reward_adds.hide_buttons(),
+            }
 
             ctx.show_viewport_deferred(
-                egui::ViewportId::from_hash_of("wfinfo-overlay"),
+                reward_overlay_id(),
                 overlay_builder,
                 move |viewport_ui, _class| {
                     egui::CentralPanel::no_frame().show(viewport_ui, |ui| {
-                        draw_placed_rewards(ui, &rewards, &cards);
+                        let buttons = adds
+                            .as_ref()
+                            .map(|(adds, at)| AddButtons { adds, scan: *at });
+                        if buttons.is_some() {
+                            ui.ctx().request_repaint_after(ADD_BUTTON_REPAINT);
+                        }
+                        draw_placed_rewards(ui, &rewards, &cards, buttons.as_ref());
                     });
                 },
             );
+        } else {
+            self.reward_adds.hide_buttons();
         }
     }
 }
@@ -856,7 +935,10 @@ impl eframe::App for MainApp {
             }
         }
 
-        self.sync_ownership();
+        if self.sync_ownership() {
+            // The reward overlay window shows what is owned.
+            ctx.request_repaint_of(reward_overlay_id());
+        }
         self.receive_snapit(ctx);
         if self.auto_add.take_pending_show() {
             self.auto_add_open.store(true, Ordering::SeqCst);
@@ -889,6 +971,10 @@ impl eframe::App for MainApp {
 
         if did_update {
             self.overlay_active = self.overlay_enabled && !self.overlay_state.rewards.is_empty();
+            if self.overlay_active && self.add_buttons_shown() {
+                // The add buttons are clicked through the mouse listener.
+                self.auto_add.start_click_watcher();
+            }
             ctx.request_repaint();
             debug!(
                 "Main UI received update: rewards_count={}, rewards={:?}, last_update_elapsed={:?}",
@@ -1004,6 +1090,47 @@ mod tests {
         let (_, size, cards) = reward_window_layout(&RewardPlacement::default());
         assert_eq!(size, egui::Vec2::ZERO);
         assert!(cards.is_empty());
+    }
+
+    #[test]
+    fn window_add_buttons_are_reported_in_x_pixels() {
+        use crate::inventory::Ownership;
+        let reward = |ownership| Reward {
+            name: "Afuris Prime Barrel".to_string(),
+            item_name: "Afuris Prime Barrel".to_string(),
+            ownership,
+            platinum: 5.0,
+            ducats: 15,
+            is_best: false,
+            set_info: String::new(),
+            slot: 0,
+        };
+        let rewards = [
+            reward(None),
+            reward(Some(Ownership {
+                owned: 0,
+                required: 2,
+                set_mastered: false,
+            })),
+        ];
+        let placement = RewardPlacement {
+            anchors: vec![egui::pos2(1194.0, 982.0), egui::pos2(1678.0, 982.0)],
+            scale: 2.0,
+        };
+        let (position, _, cards) = reward_window_layout(&placement);
+
+        let targets = window_add_targets(&rewards, &cards, position, placement.scale);
+        assert_eq!(targets.len(), 1, "only the prime part has a button");
+        assert_eq!(targets[0].index, 1);
+        // The second card hangs centred below its anchor, 200 points (400 X pixels) wide; the
+        // button is in its top-right corner.
+        let card = egui::Rect::from_min_size(
+            egui::pos2(1678.0 - REWARD_CARD_WIDTH, 982.0),
+            egui::vec2(2.0 * REWARD_CARD_WIDTH, 2.0 * REWARD_CARD_HEIGHT),
+        );
+        assert!(card.contains_rect(targets[0].rect), "{:?}", targets[0].rect);
+        assert!(targets[0].rect.center().x > card.center().x);
+        assert_eq!(targets[0].rect.width(), targets[0].rect.height());
     }
 
     #[test]

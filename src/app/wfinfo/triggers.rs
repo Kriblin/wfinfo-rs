@@ -19,7 +19,7 @@ use super::{
 };
 use crate::ui::{
     auto_add::{AutoAddState, ClickTracking},
-    state::{SCREEN_TIMEOUT, ScanStatus},
+    state::{RewardAdds, SCREEN_TIMEOUT, ScanStatus},
 };
 
 /// Log lines that mean a relic reward screen is shown. One screen writes several of them.
@@ -274,26 +274,36 @@ fn show_tail_state(path: &Path, state: &TailState, status: &ScanStatus) {
     }
 }
 
-/// Listens for left clicks anywhere on the screen and reports them to auto add, which uses
-/// them to tell which reward was picked. Called once, when auto add is first enabled: the
-/// listener cannot be stopped, and it ignores clicks while auto add is off.
+/// Listens for the mouse anywhere on the screen. Left clicks go to auto add, which uses them to
+/// tell which reward was picked, and to `reward_adds`, for the add buttons of the overlay reward
+/// cards, which also follow the mouse to light up. Called once, when auto add is first enabled
+/// or the first add buttons are shown: the listener cannot be stopped. Auto add ignores clicks
+/// while it is off, and the buttons ignore them while none is shown.
 ///
 /// rdev needs an X server (XWayland is enough, as the game runs there). If it cannot listen,
-/// auto add selects the best pick instead.
-pub(super) fn click_watcher(auto_add: AutoAddState) {
+/// auto add selects the best pick instead and the add buttons do nothing.
+pub(super) fn click_watcher(auto_add: AutoAddState, reward_adds: RewardAdds) {
     thread::spawn(move || {
         let mut position = (0.0, 0.0);
         auto_add.set_click_tracking(ClickTracking::Active);
         let listener = auto_add.clone();
         let result = rdev::listen(move |event| match event.event_type {
-            rdev::EventType::MouseMove { x, y } => position = (x, y),
+            rdev::EventType::MouseMove { x, y } => {
+                position = (x, y);
+                reward_adds.pointer_moved(x, y);
+            }
             rdev::EventType::ButtonPress(rdev::Button::Left) => {
-                listener.click(position.0, position.1, Instant::now());
+                let now = Instant::now();
+                listener.click(position.0, position.1, now);
+                reward_adds.click(position.0, position.1, now);
             }
             _ => {}
         });
         if let Err(err) = result {
-            warn!("Cannot listen for clicks, auto add selects the best pick: {err:?}");
+            warn!(
+                "Cannot listen for clicks: auto add selects the best pick and the + buttons of \
+                 the reward cards do nothing: {err:?}"
+            );
             auto_add.set_click_tracking(ClickTracking::Unavailable(format!("{err:?}")));
         }
     });
