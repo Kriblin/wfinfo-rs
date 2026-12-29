@@ -438,6 +438,33 @@ fn from_surface(
     }
 }
 
+/// The add buttons of `rewards` whose cards are at `cards`, for the mouse listener: `to_screen`
+/// gives where a point of the cards' surface or window is on the screen, in X pixels.
+pub fn add_targets(
+    rewards: &[Reward],
+    cards: &[egui::Pos2],
+    to_screen: impl Fn(egui::Pos2) -> egui::Pos2,
+) -> Vec<AddTarget> {
+    add_button_rects(rewards, cards)
+        .into_iter()
+        .map(|(index, rect)| AddTarget {
+            index,
+            item_name: rewards[index].item_name.clone(),
+            rect: egui::Rect::from_min_max(to_screen(rect.min), to_screen(rect.max)),
+        })
+        .collect()
+}
+
+/// Tells the mouse listener, through `adds`, which add buttons are on the screen: `targets`,
+/// drawn for the rewards of `scan` until those time out. Without a scan or a button there is
+/// nothing to click.
+pub fn publish_add_buttons(adds: &RewardAdds, scan: Option<Instant>, targets: Vec<AddTarget>) {
+    match scan.filter(|_| !targets.is_empty()) {
+        Some(scan) => adds.show_buttons(scan, scan + REWARD_OVERLAY_TIMEOUT, targets),
+        None => adds.hide_buttons(),
+    }
+}
+
 /// The add buttons [`draw_scene`] draws, where they are on the screen (see
 /// [`RewardAdds::show_buttons`]).
 #[cfg_attr(
@@ -457,17 +484,9 @@ pub fn scene_add_targets(
     }
     let scale = scene.reward_placement.scale;
     let positions = scene_card_positions(scene, screen, monitor);
-    add_button_rects(&scene.rewards, &positions)
-        .into_iter()
-        .map(|(index, rect)| AddTarget {
-            index,
-            item_name: scene.rewards[index].item_name.clone(),
-            rect: egui::Rect::from_min_max(
-                from_surface(rect.min, monitor, screen, scale),
-                from_surface(rect.max, monitor, screen, scale),
-            ),
-        })
-        .collect()
+    add_targets(&scene.rewards, &positions, |point| {
+        from_surface(point, monitor, screen, scale)
+    })
 }
 
 /// Draws `scene` on a surface that covers a whole monitor of size `screen`, in points.

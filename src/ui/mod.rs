@@ -5,6 +5,7 @@ pub mod layer_overlay;
 pub mod main_window;
 pub mod market;
 pub mod overlay;
+mod overlay_windows;
 pub mod settings;
 pub mod snapit;
 pub mod state;
