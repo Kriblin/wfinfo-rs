@@ -6,7 +6,8 @@ use std::{
 
 use eframe::egui::{self, Color32, Frame};
 use log::error;
-use rdev::{EventType, Key};
+
+use crate::input;
 
 /// Shows a window that turns red for `timeout` seconds after the ability key is pressed.
 ///
@@ -47,23 +48,26 @@ pub enum AbilityKey {
 }
 
 impl AbilityKey {
-    fn key(self) -> Key {
+    /// The digit on the key.
+    fn digit(self) -> u8 {
         match self {
-            Self::One => Key::Num1,
-            Self::Two => Key::Num2,
-            Self::Three => Key::Num3,
-            Self::Four => Key::Num4,
+            Self::One => 1,
+            Self::Two => 2,
+            Self::Three => 3,
+            Self::Four => 4,
         }
     }
 }
 
 struct MyApp {
     timeout: Duration,
-    key: Key,
+    /// The digit on the ability key.
+    key: u8,
 
     last_activated: Option<Instant>,
 
-    event_receiver: mpsc::Receiver<rdev::Event>,
+    /// The digits of the pressed number keys.
+    event_receiver: mpsc::Receiver<u8>,
     _listener: JoinHandle<()>,
 }
 
@@ -72,15 +76,15 @@ impl MyApp {
         let (event_sender, event_receiver) = mpsc::channel();
         let listener = thread::spawn(move || {
             // A failed send only means the window, and with it the receiver, is gone.
-            if let Err(err) = rdev::listen(move |event| {
-                let _ = event_sender.send(event);
+            if let Err(err) = input::listen_digit_keys(move |digit| {
+                let _ = event_sender.send(digit);
             }) {
-                error!("Could not listen for key presses: {err:?}");
+                error!("Could not listen for key presses: {err:#}");
             }
         });
 
         Self {
-            key: arguments.ability_key.key(),
+            key: arguments.ability_key.digit(),
             timeout: Duration::from_secs_f32(arguments.timeout),
             last_activated: Default::default(),
             event_receiver,
@@ -93,8 +97,8 @@ impl eframe::App for MyApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint();
 
-        while let Ok(event) = self.event_receiver.try_recv() {
-            if event.event_type == EventType::KeyPress(self.key) {
+        while let Ok(digit) = self.event_receiver.try_recv() {
+            if digit == self.key {
                 self.last_activated = Some(Instant::now());
             }
         }
