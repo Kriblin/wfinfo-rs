@@ -29,7 +29,7 @@ use crate::{
             SnapLabels, card_positions, draw_placed_rewards, draw_reward_list, refresh_ownership,
             status_pill_position,
         },
-        settings::SettingsApp,
+        settings::{SettingsApp, SettingsEvent},
         snapit::{
             SnapCapture, SnapItApp, TileLabel, draw_tile_labels, overlay_bounds, tile_labels,
         },
@@ -287,6 +287,45 @@ impl MainApp {
             overlay_sink: None,
             game_monitor: None,
             overlay_sink_failure_shown: false,
+        }
+    }
+
+    /// Sends the settings saved in the settings window to `events`, to be applied.
+    pub fn set_settings_events(&self, events: mpsc::Sender<SettingsEvent>) {
+        if let Ok(mut settings) = self.settings_app.lock() {
+            settings.set_events(events);
+        }
+    }
+
+    /// Shows in the settings window how applying the saved settings went.
+    pub fn show_settings_status(&self, tone: Tone, text: String) {
+        if let Ok(mut settings) = self.settings_app.lock() {
+            settings.set_status(tone, text);
+        }
+    }
+
+    /// Follows settings that changed while the app runs.
+    pub fn apply_config(&mut self, config: &Config) {
+        if self.capture_mode != config.capture_mode {
+            self.capture_mode = config.capture_mode.clone();
+            match self.capture_mode {
+                CaptureMode::Window => {
+                    find_window_by_title(
+                        &self.window_title_state.get(),
+                        &self.window_capture_state,
+                    );
+                }
+                CaptureMode::Monitor => self
+                    .window_capture_state
+                    .set_found("Primary Monitor".to_string()),
+            }
+        }
+        let title = self.window_title_state.get();
+        if title != self.window_title_input.trim() {
+            if self.capture_mode == CaptureMode::Window {
+                find_window_by_title(&title, &self.window_capture_state);
+            }
+            self.window_title_input = title;
         }
     }
 

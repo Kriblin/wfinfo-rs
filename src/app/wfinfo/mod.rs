@@ -6,10 +6,12 @@ use std::{
 };
 
 mod detection;
+mod live;
 mod log_tail;
 mod triggers;
 
 use detection::{Detection, run_detection};
+use live::{LiveSettings, WfinfoApp};
 use triggers::{CaptureTrigger, RewardScreenState, click_watcher, hotkey_watcher, log_watcher};
 
 /// Extra captures when an automatic capture finds no rewards while the screen is still open.
@@ -49,7 +51,8 @@ use crate::{
         overlay::{Reward, RewardPlacement, RewardScan, ShownRewards, refresh_ownership},
         snapit::SnapCapture,
         state::{
-            InventoryState, ScanKind, ScanOutcome, ScanStatus, WindowCaptureState, WindowTitleState,
+            InventoryState, ScanKind, ScanOutcome, ScanStatus, Shared, WindowCaptureState,
+            WindowTitleState,
         },
     },
 };
@@ -73,6 +76,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     });
 
     // Update configuration with command-line arguments
+    let saved_config = config.clone();
     config.update_from_args(args);
 
     // Validate configuration
@@ -186,6 +190,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     let window_capture_ui = window_capture_state.clone();
 
     let config_clone = config.clone();
+    let args = args.clone();
     eframe::run_native(
         "WFinfo-rs",
         options,
@@ -194,8 +199,9 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
             scan_status.attach(cc.egui_ctx.clone());
             auto_add.attach(cc.egui_ctx.clone());
             let scan_status_thread = scan_status.clone();
+            let scan_config = Shared::new(config_clone.clone());
             let worker = ScanWorker {
-                config: config_clone.clone(),
+                config: scan_config.clone(),
                 window_title: window_title_state.clone(),
                 window_capture: window_capture_state.clone(),
                 database: Arc::clone(&db),
@@ -220,7 +226,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
                         if trigger == CaptureTrigger::SnapIt {
                             run_snapit(
-                                &worker.config,
+                                &worker.config.get(),
                                 &worker.window_title.get(),
                                 &worker.window_capture,
                                 &worker.database,
@@ -239,6 +245,16 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 }
             });
 
+            let (settings_sender, settings_receiver) = mpsc::channel();
+            let live = LiveSettings::new(
+                args,
+                saved_config,
+                config_clone.clone(),
+                settings_receiver,
+                scan_config,
+                window_title_ui.clone(),
+                auto_add.clone(),
+            );
             let app = MainApp::new(
                 reward_receiver,
                 scan_status_ui,
@@ -251,10 +267,12 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 config_path,
             )
             .with_snapit_receiver(snapit_receiver);
-            Ok(Box::new(match overlay_sink {
+            app.set_settings_events(settings_sender);
+            let app = match overlay_sink {
                 Some(sink) => app.with_overlay_sink(sink),
                 None => app,
-            }))
+            };
+            Ok(Box::new(WfinfoApp::new(app, live)))
         }),
     )?;
 
@@ -406,7 +424,8 @@ fn x11_event_loop_hook(_layer_overlay: bool) -> Option<eframe::EventLoopBuilderH
 
 /// What the scan thread needs to capture and recognise a reward screen.
 struct ScanWorker {
-    config: Config,
+    /// The settings in effect; each scan works with those of its start.
+    config: Shared<Config>,
     window_title: WindowTitleState,
     window_capture: WindowCaptureState,
     database: Arc<Database>,
@@ -433,6 +452,7 @@ impl ScanWorker {
             overlay_sink,
             inventory,
         } = self;
+        let config = config.get();
         let outcome;
 
         let mut retries_done = 0;

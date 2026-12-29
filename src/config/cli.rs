@@ -7,7 +7,7 @@ use crate::app::{ability_timer, relics::RelicType};
 /// Command-line arguments for WFinfo-rs
 ///
 /// Without a subcommand, the main app starts.
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Clone)]
 #[command(version, about, long_about = None)]
 pub struct Args {
     /// Tool to run instead of the main app

@@ -1,7 +1,7 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -459,6 +459,33 @@ fn status_view(inner: &ScanStatusInner, now: Instant) -> StatusView {
         detail: detail.to_string(),
         countdown: None,
         next_change: None,
+    }
+}
+
+/// A value that can be replaced while other threads use it.
+///
+/// [`Self::get`] gives the value of that moment; a holder keeps working with it until it asks
+/// again, so one scan never sees two versions.
+#[derive(Debug)]
+pub struct Shared<T>(Arc<Mutex<Arc<T>>>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Shared<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(Mutex::new(Arc::new(value))))
+    }
+
+    pub fn get(&self) -> Arc<T> {
+        Arc::clone(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn set(&self, value: T) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(value);
     }
 }
 
