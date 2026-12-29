@@ -83,10 +83,7 @@ pub fn monitor_of_rect(
 ///
 /// # Errors
 /// Fails if there is no X server or it has no RandR extension.
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
+#[cfg(free_unix)]
 pub fn x_monitors() -> anyhow::Result<Vec<XMonitor>> {
     use anyhow::Context as _;
 
@@ -124,10 +121,7 @@ pub fn x_monitors() -> anyhow::Result<Vec<XMonitor>> {
 ///
 /// # Errors
 /// Never fails.
-#[cfg(not(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-)))]
+#[cfg(not(free_unix))]
 pub fn x_monitors() -> anyhow::Result<Vec<XMonitor>> {
     Ok(Vec::new())
 }

@@ -245,13 +245,7 @@ impl RewardAdds {
 
     /// Calls `listener` when a button has to be drawn again, from the thread that changed it.
     #[cfg_attr(
-        all(
-            not(test),
-            not(all(
-                unix,
-                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-            ))
-        ),
+        all(not(test), not(free_unix)),
         expect(
             dead_code,
             reason = "only the Wayland layer-shell overlay and the tests use it"
@@ -479,13 +473,7 @@ impl ScanStatus {
 
     /// Calls `listener` on every change, from the thread that makes it.
     #[cfg_attr(
-        all(
-            not(test),
-            not(all(
-                unix,
-                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-            ))
-        ),
+        all(not(test), not(free_unix)),
         expect(
             dead_code,
             reason = "only the Wayland layer-shell overlay and the tests use it"

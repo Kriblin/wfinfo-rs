@@ -76,6 +76,7 @@ env_logger = "0.11"
 reqwest = { version = "0.13", features = ["blocking"] }
 dirs = "7.0"
 
+# The systems with X11 and Wayland; the code calls this condition `free_unix` (see build.rs).
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 # Already used by eframe; named here only to select its X11 backend (see `app::wfinfo`).
 winit = { version = "0.30.13", default-features = false, features = ["x11"] }

@@ -1,9 +1,6 @@
 pub mod auto_add;
 pub mod inventory;
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
+#[cfg(free_unix)]
 pub mod layer_overlay;
 pub mod main_window;
 pub mod market;

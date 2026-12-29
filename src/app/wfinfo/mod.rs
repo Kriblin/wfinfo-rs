@@ -299,13 +299,7 @@ enum OverlayBackend {
 }
 
 #[cfg_attr(
-    all(
-        not(test),
-        not(all(
-            unix,
-            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-        ))
-    ),
+    all(not(test), not(free_unix)),
     expect(
         dead_code,
         reason = "only the layer-shell overlay and the tests use it"
@@ -322,10 +316,7 @@ fn overlay_backend(value: Option<&str>) -> OverlayBackend {
 }
 
 /// The layer-shell overlay, unless `WFINFO_RS_OVERLAY=x11` or the compositor cannot show one.
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
+#[cfg(free_unix)]
 fn layer_overlay_sink(
     status: &ScanStatus,
     adds: &RewardAdds,
@@ -349,10 +340,7 @@ fn layer_overlay_sink(
 }
 
 /// Layer surfaces exist only on Wayland; elsewhere the overlays are egui viewports.
-#[cfg(not(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-)))]
+#[cfg(not(free_unix))]
 fn layer_overlay_sink(
     _status: &ScanStatus,
     _adds: &RewardAdds,
@@ -369,13 +357,7 @@ fn layer_overlay_sink(
 /// hotkeys and the click listener open their own X connections, so they work either way.
 /// `WFINFO_RS_BACKEND=wayland` or `x11` overrides the choice.
 #[cfg_attr(
-    all(
-        not(test),
-        not(all(
-            unix,
-            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-        ))
-    ),
+    all(not(test), not(free_unix)),
     expect(
         dead_code,
         reason = "only the X11 event-loop hook and the tests use it"
@@ -390,10 +372,7 @@ fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>, layer_overlay:
 }
 
 /// The event-loop hook that selects winit's X11 backend, when it should (see `prefer_x11_backend`).
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
+#[cfg(free_unix)]
 fn x11_event_loop_hook(layer_overlay: bool) -> Option<eframe::EventLoopBuilderHook> {
     let use_x11 = prefer_x11_backend(
         std::env::var_os("DISPLAY").is_some(),
@@ -417,10 +396,7 @@ fn x11_event_loop_hook(layer_overlay: bool) -> Option<eframe::EventLoopBuilderHo
 }
 
 /// X11 exists only on Linux and the BSDs; elsewhere the UI uses winit's default backend.
-#[cfg(not(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-)))]
+#[cfg(not(free_unix))]
 fn x11_event_loop_hook(_layer_overlay: bool) -> Option<eframe::EventLoopBuilderHook> {
     None
 }
