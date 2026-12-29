@@ -25,8 +25,10 @@ impl Database {
     ///
     /// Unlike [`Self::find_item`], this also finds parts without a known price. The inventory
     /// lists unbuilt parts as blueprints ("Sagek Prime Barrel Blueprint"), so each part is
-    /// compared both with and without a trailing "Blueprint". `needle` is expected without
-    /// spaces, like the output of `normalize_string`.
+    /// compared both with and without a trailing "Blueprint". A part that is a finished weapon
+    /// ("Lex Prime", two of which make Aklex Prime) is the exception: its name with "Blueprint"
+    /// is the blueprint of that weapon, which is a part of its own. `needle` is expected
+    /// without spaces, like the output of `normalize_string`.
     pub fn find_part(&self, needle: &str) -> Option<(&PrimeSet, &SetPart)> {
         if needle.is_empty() {
             return None;
@@ -62,8 +64,13 @@ impl Database {
                 // Words over bright item art are sometimes lost; "Prime" is the one that
                 // carries the least information.
                 let without_prime = key.replacen("Prime", "", 1);
-                let mut distance =
-                    levenshtein(&key, needle).min(levenshtein(&format!("{key}Blueprint"), needle));
+                let mut distance = levenshtein(&key, needle);
+                let blueprint_is_another_part = self
+                    .part_index
+                    .contains_key(&format!("{} Blueprint", part.name));
+                if !blueprint_is_another_part {
+                    distance = distance.min(levenshtein(&format!("{key}Blueprint"), needle));
+                }
                 // Leaving out a word removes much of the evidence, so the rest must be close.
                 let shortened = levenshtein(&without_prime, needle);
                 if shortened <= without_prime.len().min(needle.len()) / 6 {
