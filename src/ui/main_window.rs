@@ -1128,14 +1128,8 @@ mod tests {
     fn window_add_buttons_are_reported_in_x_pixels() {
         use crate::inventory::Ownership;
         let reward = |ownership| Reward {
-            name: "Afuris Prime Barrel".to_string(),
-            item_name: "Afuris Prime Barrel".to_string(),
             ownership,
-            platinum: 5.0,
-            ducats: 15,
-            is_best: false,
-            set_info: String::new(),
-            slot: 0,
+            ..Reward::named("Afuris Prime Barrel")
         };
         let rewards = [
             reward(None),

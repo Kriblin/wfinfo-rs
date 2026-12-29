@@ -575,14 +575,9 @@ mod tests {
 
     fn reward(name: &str, slot: usize, is_best: bool) -> Reward {
         Reward {
-            name: name.to_string(),
-            item_name: name.to_string(),
-            ownership: None,
-            platinum: 0.0,
-            ducats: 0,
             is_best,
-            set_info: String::new(),
             slot,
+            ..Reward::named(name)
         }
     }
 

@@ -32,6 +32,24 @@ pub struct Reward {
     pub slot: usize,
 }
 
+#[cfg(test)]
+impl Reward {
+    /// A reward for the tests: worth nothing, not a prime part, in the first slot. A test sets
+    /// what it is about with `..Reward::named(name)`.
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            item_name: name.to_string(),
+            ownership: None,
+            platinum: 0.0,
+            ducats: 0,
+            is_best: false,
+            set_info: String::new(),
+            slot: 0,
+        }
+    }
+}
+
 /// The rewards of a scanned reward screen, sent to the UI.
 #[derive(Clone, Debug)]
 pub struct RewardScan {
@@ -781,16 +799,7 @@ mod tests {
     }
 
     fn reward(name: &str) -> Reward {
-        Reward {
-            name: name.to_string(),
-            item_name: name.to_string(),
-            ownership: None,
-            platinum: 1.0,
-            ducats: 0,
-            is_best: false,
-            set_info: String::new(),
-            slot: 0,
-        }
+        Reward::named(name)
     }
 
     #[test]
@@ -969,14 +978,10 @@ mod tests {
     fn test_set_rewards() {
         let mut state = OverlayState::new();
         let rewards = vec![Reward {
-            name: "Test Item".to_string(),
-            item_name: "Test Item".to_string(),
-            ownership: None,
             platinum: 10.0,
             ducats: 15,
             is_best: true,
-            set_info: "".to_string(),
-            slot: 0,
+            ..Reward::named("Test Item")
         }];
         state.set_rewards(rewards.clone(), RewardPlacement::default(), Instant::now());
         assert_eq!(state.rewards, rewards);
@@ -1007,26 +1012,8 @@ mod tests {
         inventory.update(|inventory| inventory.adjust("Afuris Prime Barrel", 1));
 
         let mut rewards = vec![
-            Reward {
-                name: "Afuris Prime Barrel".to_string(),
-                item_name: "Afuris Prime Barrel".to_string(),
-                ownership: None,
-                platinum: 5.0,
-                ducats: 15,
-                is_best: false,
-                set_info: String::new(),
-                slot: 0,
-            },
-            Reward {
-                name: "Forma Blueprint".to_string(),
-                item_name: "Forma Blueprint".to_string(),
-                ownership: None,
-                platinum: 11.0,
-                ducats: 0,
-                is_best: true,
-                set_info: String::new(),
-                slot: 0,
-            },
+            Reward::named("Afuris Prime Barrel"),
+            Reward::named("Forma Blueprint"),
         ];
         refresh_ownership(&mut rewards, &db, &inventory);
 

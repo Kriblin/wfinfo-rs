@@ -821,16 +821,7 @@ mod tests {
     use super::*;
 
     fn reward(name: &str) -> Reward {
-        Reward {
-            name: name.to_string(),
-            item_name: name.to_string(),
-            ownership: None,
-            platinum: 10.0,
-            ducats: 15,
-            is_best: false,
-            set_info: String::new(),
-            slot: 0,
-        }
+        Reward::named(name)
     }
 
     #[test]
