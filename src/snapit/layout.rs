@@ -5,6 +5,10 @@
 //! top-left corner. Words are assigned to grid columns first, so a name stays together even
 //! when a word in the middle was not read, and names of neighbouring tiles never merge.
 //! Sizes are given for a 1080p screen and scaled by the screenshot height.
+//!
+//! The tiles are not the same size on every screen (188 px and 178 px have been seen at the
+//! same UI scale), so nothing is placed from the edges of a tile: the count is looked for in a
+//! window above the name that holds the check mark in either case.
 
 use crate::ocr::Word;
 
@@ -13,15 +17,26 @@ const BASE_HEIGHT: f32 = 1080.0;
 /// Width of one inventory tile, and distance between tile columns, at 1080p.
 const TILE_WIDTH: f32 = 188.0;
 const COLUMN_PITCH: f32 = 207.6;
-/// Distance from the bottom of a name to the top of its tile at 1080p.
-const NAME_BOTTOM_TO_TILE_TOP: f32 = 184.0;
-/// Where the count is, relative to the top-left corner of the tile, at 1080p.
-const COUNT_LEFT: f32 = 35.0;
-const COUNT_RIGHT: f32 = 100.0;
-const COUNT_TOP: f32 = 2.0;
-const COUNT_BOTTOM: f32 = 34.0;
-/// Left edge of [`count_corner`], relative to the tile, at 1080p.
-const COUNT_CORNER_LEFT: f32 = 3.0;
+/// The window with the check mark and the count, relative to the center of the tile column
+/// and the bottom of the name, at 1080p.
+///
+/// The check mark is 22 px wide and high. On 188 px tiles it starts 85 px left of the center
+/// and 175 px above the name (180 px if the name has a descender), on 178 px tiles 80 px left
+/// and 164 px above. The window leaves at least 14 px around it in both cases, and ends above
+/// the item art and below the names of the row above.
+const COUNT_WINDOW_LEFT: f32 = -104.0;
+const COUNT_WINDOW_RIGHT: f32 = 12.0;
+const COUNT_WINDOW_TOP: f32 = -198.0;
+const COUNT_WINDOW_BOTTOM: f32 = -125.0;
+/// Where the center of a word must be to be the count, relative to the bottom of the name:
+/// the middle of the check mark is between 170 and 153 px above it. Item art starts right
+/// below.
+const COUNT_WORD_TOP: f32 = -182.0;
+const COUNT_WORD_BOTTOM: f32 = -148.0;
+/// Right of this, relative to the center of the tile column, is item art.
+const COUNT_WORD_RIGHT: f32 = 6.0;
+/// Left of this, relative to the center of the tile column, is the check mark, not the count.
+const COUNT_NUMBER_LEFT: f32 = -64.0;
 /// Height range of label words at 1080p; anything else is noise from the item art.
 const MIN_WORD_HEIGHT: f32 = 9.0;
 const MAX_WORD_HEIGHT: f32 = 45.0;
@@ -263,55 +278,43 @@ pub fn find_names(words: &[Word], image_height: u32) -> Vec<TextGroup> {
     names
 }
 
-/// Area of the tile where its count is shown.
-/// Top-left corner of the tile, with the check mark (or another icon) and the count right of
-/// it. Starts just inside the tile so the icon is in it even when the tile position is a few
-/// pixels off.
-pub fn count_corner(name: &TextGroup, image_height: u32) -> Rect {
+/// The part of the screenshot where the tile with `name` shows its check mark (or another
+/// icon) with the count right of it. It is wider than both, so they are in it whole on tiles
+/// of either size and when the column is a few pixels off.
+pub fn count_window(name: &TextGroup, image_height: u32) -> Rect {
     let scale = scale_for(image_height);
-    let area = count_area(name, image_height);
-    let tile_left = name.column_center as f32 - TILE_WIDTH * scale / 2.0;
+    let (center, bottom) = (name.column_center as f32, name.rect.bottom as f32);
     Rect {
-        left: (tile_left + COUNT_CORNER_LEFT * scale) as i32,
-        ..area
-    }
-}
-
-pub fn count_area(name: &TextGroup, image_height: u32) -> Rect {
-    let scale = scale_for(image_height);
-    let tile_left = name.column_center as f32 - TILE_WIDTH * scale / 2.0;
-    let tile_top = name.rect.bottom as f32 - NAME_BOTTOM_TO_TILE_TOP * scale;
-    Rect {
-        left: (tile_left + COUNT_LEFT * scale) as i32,
-        top: (tile_top + COUNT_TOP * scale) as i32,
-        right: (tile_left + COUNT_RIGHT * scale) as i32,
-        bottom: (tile_top + COUNT_BOTTOM * scale) as i32,
+        left: (center + COUNT_WINDOW_LEFT * scale) as i32,
+        top: (bottom + COUNT_WINDOW_TOP * scale) as i32,
+        right: (center + COUNT_WINDOW_RIGHT * scale) as i32,
+        bottom: (bottom + COUNT_WINDOW_BOTTOM * scale) as i32,
     }
 }
 
 /// Finds the stack count of the tile with `name` among the OCR words: a number in the
-/// [`count_area`] of the tile.
+/// [`count_window`] of the tile, at the height of the check mark.
 ///
 /// The check mark in front of the number is often read as a symbol ("@2"), so such a word may
-/// start left of the area. A plain number must start inside it: other icons in that corner are
-/// sometimes read as digits.
+/// start where the check mark is. A plain number must start right of it: other icons in that
+/// corner are sometimes read as digits.
 pub fn find_count(words: &[Word], name: &TextGroup, image_height: u32) -> Option<u32> {
     let scale = scale_for(image_height);
-    let area = count_area(name, image_height);
-    let widened = Rect {
-        left: area.left - (COUNT_LEFT * scale) as i32,
-        ..area
+    let (center, bottom) = (name.column_center as f32, name.rect.bottom as f32);
+    let window = count_window(name, image_height);
+    let area = Rect {
+        top: (bottom + COUNT_WORD_TOP * scale) as i32,
+        bottom: (bottom + COUNT_WORD_BOTTOM * scale) as i32,
+        right: (center + COUNT_WORD_RIGHT * scale) as i32,
+        ..window
     };
+    let number_left = (center + COUNT_NUMBER_LEFT * scale) as i32;
     words
         .iter()
         .filter(|word| {
             let rect = Rect::of_word(word);
             let starts_with_digit = word.text.starts_with(|c: char| c.is_ascii_digit());
-            if starts_with_digit {
-                area.contains_center_of(rect) && rect.left >= area.left - (2.0 * scale) as i32
-            } else {
-                widened.contains_center_of(rect)
-            }
+            area.contains_center_of(rect) && (!starts_with_digit || rect.left >= number_left)
         })
         .find_map(|word| parse_count(&word.text))
 }
@@ -534,15 +537,41 @@ mod tests {
     }
 
     #[test]
-    fn count_area_is_right_of_the_check_mark() {
-        let area = count_area(&name_at(104, 787, 237, 830), 1080);
+    fn count_window_holds_the_check_mark_on_tiles_of_both_sizes() {
+        // Name bottom 830 in the column centered at 170.
+        let window = count_window(&name_at(104, 787, 237, 830), 1080);
         assert_eq!(
-            area,
+            window,
             Rect {
-                left: 111,
-                top: 648,
-                right: 176,
-                bottom: 680
+                left: 66,
+                top: 632,
+                right: 182,
+                bottom: 705
+            }
+        );
+        let holds = |left: i32, top: i32| {
+            let margin = 10;
+            window.left + margin <= left
+                && left + 22 + margin <= window.right
+                && window.top + margin <= top
+                && top + 22 + margin <= window.bottom
+        };
+        // 188 px tiles, name without and with a descender; then 178 px tiles.
+        assert!(holds(170 - 85, 830 - 175));
+        assert!(holds(170 - 85, 830 - 180));
+        assert!(holds(170 - 80, 830 - 164));
+    }
+
+    #[test]
+    fn count_window_scales_with_the_screenshot() {
+        let window = count_window(&name_at(208, 1574, 474, 1660), 2160);
+        assert_eq!(
+            window,
+            Rect {
+                left: 341 - 208,
+                top: 1660 - 396,
+                right: 341 + 24,
+                bottom: 1660 - 250
             }
         );
     }

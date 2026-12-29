@@ -18,7 +18,7 @@ use crate::{
     theme::Theme,
 };
 
-use layout::{Rect, count_corner, find_count, find_names};
+use layout::{Rect, count_window, find_count, find_names};
 
 /// A prime part recognized on the inventory screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,10 +71,10 @@ fn strip_brackets(text: &str) -> String {
 
 /// Matches tile names against the database and reads the count of each part.
 ///
-/// `read_count` reads the top-left corner of a tile on its own. It is tried first: the check
-/// mark and item art are removed from the corner, which makes it more reliable than the words
-/// of the whole screen, where icons and art sometimes change a digit. The words are the
-/// fallback when the corner cannot be read.
+/// `read_count` reads the count window of a tile on its own. It is tried first: only the
+/// digits next to the check mark are read, which makes it more reliable than the words of the
+/// whole screen, where icons and art sometimes change a digit. The words are the fallback when
+/// the window cannot be read.
 pub fn recognize_items(
     words: &[Word],
     image_height: u32,
@@ -97,7 +97,7 @@ pub fn recognize_items(
         items.push(SnapItem {
             item_name: part.name.clone(),
             set_name: set.name.clone(),
-            count: read_count(count_corner(&name, image_height))
+            count: read_count(count_window(&name, image_height))
                 .or_else(|| find_count(words, &name, image_height))
                 .unwrap_or(1),
             rect: name.rect,
