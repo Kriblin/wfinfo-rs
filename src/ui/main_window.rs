@@ -20,7 +20,7 @@ use crate::{
     database::Database,
     market::MarketHandle,
     ui::{
-        auto_add::{AutoAddApp, AutoAddState},
+        auto_add::{AutoAddApp, AutoAddState, ClickTracking},
         inventory::InventoryApp,
         market::MarketApp,
         overlay::{
@@ -86,6 +86,8 @@ pub struct MainApp {
     game_monitor: Option<XMonitor>,
     /// Whether the user was told that the overlay sink stopped.
     overlay_sink_failure_shown: bool,
+    /// Whether the user closed the note that the add buttons cannot be clicked.
+    add_button_note_closed: bool,
 }
 
 /// The reward overlay window, to repaint it.
@@ -327,6 +329,7 @@ impl MainApp {
             overlay_sink: None,
             game_monitor: None,
             overlay_sink_failure_shown: false,
+            add_button_note_closed: false,
         }
     }
 
@@ -447,9 +450,23 @@ impl MainApp {
 
     /// Whether the overlay reward cards have a button that adds the reward to the inventory.
     ///
-    /// Not while auto add queues the rewards, so that none is counted twice.
+    /// Not while auto add queues the rewards, so that none is counted twice, and not when
+    /// the mouse cannot be listened to: a button that cannot be clicked is worse than none.
     fn add_buttons_shown(&self) -> bool {
+        self.add_buttons_wanted() && self.add_buttons_unavailable().is_none()
+    }
+
+    /// Whether the settings ask for the add buttons on the overlay reward cards.
+    fn add_buttons_wanted(&self) -> bool {
         self.overlay_add_button && !self.auto_add.is_enabled()
+    }
+
+    /// Why the add buttons cannot be clicked, if the mouse listener failed.
+    fn add_buttons_unavailable(&self) -> Option<String> {
+        match self.auto_add.click_tracking() {
+            ClickTracking::Unavailable(reason) => Some(reason),
+            ClickTracking::Off | ClickTracking::Active => None,
+        }
     }
 
     /// Recomputes what is owned of the shown rewards.
@@ -685,6 +702,21 @@ impl MainApp {
             && widgets::banner(ui, Tone::Error, &error)
         {
             self.inventory.clear_error();
+        }
+        if self.add_buttons_wanted()
+            && !self.add_button_note_closed
+            && let Some(reason) = self.add_buttons_unavailable()
+            && widgets::banner(
+                ui,
+                Tone::Working,
+                &format!(
+                    "The + buttons on the reward cards over the game are hidden: clicks cannot \
+                     be seen ({reason}). They need X11 or XWayland. Use + in the last capture \
+                     below instead."
+                ),
+            )
+        {
+            self.add_button_note_closed = true;
         }
     }
 
