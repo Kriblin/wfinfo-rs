@@ -1,29 +1,23 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use eframe::egui;
 
 use crate::{
     database::{Database, PrimeSet},
     inventory::Inventory,
-    market::{
-        DailyStatistic, Fetched, HISTORY_DAYS, HistoryEntry, MarketCommand, MarketHandle,
-        OrderRequest, OrderType, PriceEntry, market_slug, market_url, service::StatusMessage,
-    },
+    market::{MarketCommand, MarketHandle, OrderRequest, OrderType, market_slug},
     models::item::EquipmentType,
     ui::{
         state::InventoryState,
-        theme::{
-            self, Tone, palette,
-            widgets::{self, CardStyle},
-        },
+        theme::{self, Tone, palette, widgets},
     },
 };
 
 mod market;
 mod sets;
 
-use market::*;
-use sets::*;
+use market::{MarketInfo, set_slugs};
+use sets::{draw_set_detail, draw_set_grid, draw_set_list};
 
 /// Width of one set card in the grid view, including its frame.
 const CARD_WIDTH: f32 = 230.0;

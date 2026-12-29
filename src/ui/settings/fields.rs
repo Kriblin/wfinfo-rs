@@ -1,6 +1,12 @@
 //! The fields of each settings section.
 
-use super::*;
+use eframe::egui;
+
+use super::{LOG_LEVELS, SettingsState};
+use crate::{
+    config::{CaptureMode, MarketPlatform},
+    ui::theme::{self, palette, widgets},
+};
 
 /// How reward screens are found and what happens with their rewards.
 pub(super) fn detection_fields(ui: &mut egui::Ui, state: &mut SettingsState) {
@@ -163,7 +169,7 @@ pub(super) fn logging_fields(ui: &mut egui::Ui, state: &mut SettingsState) {
 }
 
 /// A setting: its name, the control and a hint below.
-pub(super) fn field<R>(
+fn field<R>(
     ui: &mut egui::Ui,
     label: &str,
     hint: &str,
@@ -186,11 +192,7 @@ pub(super) fn field<R>(
 }
 
 /// A full-width field for a file path, in the monospaced face.
-pub(super) fn path_edit(
-    ui: &mut egui::Ui,
-    value: &mut String,
-    placeholder: &str,
-) -> egui::Response {
+fn path_edit(ui: &mut egui::Ui, value: &mut String, placeholder: &str) -> egui::Response {
     ui.add(
         egui::TextEdit::singleline(value)
             .font(theme::mono(12.0))
@@ -200,7 +202,7 @@ pub(super) fn path_edit(
 }
 
 /// A field for a hotkey such as `Shift+F12`, with an error when it cannot be parsed.
-pub(super) fn hotkey_edit(ui: &mut egui::Ui, value: &mut String) -> egui::Response {
+fn hotkey_edit(ui: &mut egui::Ui, value: &mut String) -> egui::Response {
     let valid = value
         .trim()
         .parse::<global_hotkey::hotkey::HotKey>()

@@ -1,6 +1,17 @@
 //! The live prices of the detail pane: what is read from the market, and the price history chart.
 
-use super::*;
+use std::collections::HashMap;
+
+use eframe::egui;
+
+use crate::{
+    database::PrimeSet,
+    market::{
+        DailyStatistic, Fetched, HISTORY_DAYS, HistoryEntry, MarketHandle, PriceEntry, market_slug,
+        service::StatusMessage,
+    },
+    ui::theme::{self, palette, widgets},
+};
 
 /// The warframe.market slugs of a set and its parts.
 pub(super) fn set_slugs(set: &PrimeSet) -> impl Iterator<Item = String> + '_ {
@@ -14,9 +25,9 @@ pub(super) struct MarketInfo {
     pub(super) signed_in: bool,
     pub(super) message: Option<StatusMessage>,
     /// "Listed: 45p ×2" by item slug, for the items of the selected set.
-    pub(super) listed: HashMap<String, String>,
+    listed: HashMap<String, String>,
     /// Live prices by item slug, for the items of the selected set.
-    pub(super) prices: HashMap<String, PriceEntry>,
+    prices: HashMap<String, PriceEntry>,
     /// Price history of the charted item.
     pub(super) history: Option<HistoryEntry>,
 }
@@ -93,7 +104,7 @@ pub(super) fn live_price_label(
     response.clicked()
 }
 
-pub(super) fn format_price(price: f32) -> String {
+fn format_price(price: f32) -> String {
     format!("{price:.0}p")
 }
 
@@ -145,7 +156,7 @@ pub(super) fn draw_price_history(ui: &mut egui::Ui, item_name: &str, entry: Opti
 }
 
 /// A small graph: the daily low–high range as bars, the median and average as lines.
-pub(super) fn draw_price_chart(ui: &mut egui::Ui, days: &[DailyStatistic]) {
+fn draw_price_chart(ui: &mut egui::Ui, days: &[DailyStatistic]) {
     const HEIGHT: f32 = 80.0;
     const MAX_WIDTH: f32 = 420.0;
     const PADDING: f32 = 8.0;

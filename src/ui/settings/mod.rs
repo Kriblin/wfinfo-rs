@@ -9,7 +9,7 @@ use crate::{
             CacheRefreshState, CachedFileRefreshResult, DatabaseRefreshResult,
             database_cache_status, refresh_database_files_with_status, resolve_database_paths,
         },
-        catalog::{Catalog, CatalogSet, Search, load_catalog},
+        catalog::{Catalog, Search, load_catalog},
     },
     ui::theme::{
         self, Tone, palette,
@@ -20,8 +20,10 @@ use crate::{
 mod catalog;
 mod fields;
 
-use catalog::*;
-use fields::*;
+use catalog::{items_list, prices_list};
+use fields::{
+    capture_fields, detection_fields, files_fields, hotkeys_fields, logging_fields, market_fields,
+};
 
 /// A page of the settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

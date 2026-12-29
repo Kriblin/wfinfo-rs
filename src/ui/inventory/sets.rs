@@ -1,9 +1,24 @@
 //! The prime sets as cards, as a list, and one of them in detail.
 
-use super::*;
+use eframe::egui;
+
+use super::{
+    CARD_CHROME, CARD_WIDTH, Change, DetailActions, SellForm,
+    market::{MarketInfo, draw_price_history, live_price_label},
+};
+use crate::{
+    database::PrimeSet,
+    inventory::Inventory,
+    market::market_url,
+    models::item::EquipmentType,
+    ui::theme::{
+        self, Tone, palette,
+        widgets::{self, CardStyle},
+    },
+};
 
 /// Which parts of a set are complete, in the set's order.
-pub(super) fn part_flags(set: &PrimeSet, inventory: &Inventory) -> Vec<bool> {
+fn part_flags(set: &PrimeSet, inventory: &Inventory) -> Vec<bool> {
     set.parts
         .iter()
         .map(|part| inventory.part_complete(part))
@@ -11,7 +26,7 @@ pub(super) fn part_flags(set: &PrimeSet, inventory: &Inventory) -> Vec<bool> {
 }
 
 /// Tags for the state of a set: mastered, ready to build, vaulted.
-pub(super) fn set_tags(ui: &mut egui::Ui, set: &PrimeSet, mastered: bool, ready: bool) {
+fn set_tags(ui: &mut egui::Ui, set: &PrimeSet, mastered: bool, ready: bool) {
     if mastered {
         widgets::tag(ui, "Mastered", Tone::Neutral);
     } else if ready {
@@ -45,7 +60,7 @@ pub(super) fn draw_set_grid(
     }
 }
 
-pub(super) fn draw_set_card(
+fn draw_set_card(
     ui: &mut egui::Ui,
     set: &PrimeSet,
     inventory: &Inventory,
@@ -230,7 +245,7 @@ pub(super) fn draw_set_detail(
 
 /// The name of `set`, how complete it is and the switch that marks it as mastered. Returns
 /// whether it is mastered after this frame's click, if any.
-pub(super) fn draw_set_heading(
+fn draw_set_heading(
     ui: &mut egui::Ui,
     set: &PrimeSet,
     inventory: &Inventory,
@@ -266,7 +281,7 @@ pub(super) fn draw_set_heading(
 }
 
 /// What `set` is worth: the average and the live prices, with the buttons to reload and sell.
-pub(super) fn draw_set_value(
+fn draw_set_value(
     ui: &mut egui::Ui,
     set: &PrimeSet,
     market: &MarketInfo,
@@ -311,17 +326,17 @@ pub(super) fn draw_set_value(
 
 /// The set in the detail pane, with what its table shows next to it.
 #[derive(Clone, Copy)]
-pub(super) struct ShownSet<'a> {
-    pub(super) set: &'a PrimeSet,
-    pub(super) inventory: &'a Inventory,
-    pub(super) market: &'a MarketInfo,
+struct ShownSet<'a> {
+    set: &'a PrimeSet,
+    inventory: &'a Inventory,
+    market: &'a MarketInfo,
     /// The item whose price history is charted.
-    pub(super) chart_name: &'a str,
+    chart_name: &'a str,
 }
 
 /// The parts of the set as a table: how many are owned, with buttons to change that, and what
 /// each is worth.
-pub(super) fn draw_set_parts(
+fn draw_set_parts(
     ui: &mut egui::Ui,
     shown: &ShownSet,
     mastered: bool,
@@ -422,7 +437,7 @@ pub(super) fn draw_set_parts(
 }
 
 /// Returns true when the user wants to sell the item.
-pub(super) fn sell_button(ui: &mut egui::Ui, market: &MarketInfo) -> bool {
+fn sell_button(ui: &mut egui::Ui, market: &MarketInfo) -> bool {
     let response = ui.add_enabled(market.signed_in, widgets::quiet_button("Sell").small());
     if market.signed_in {
         response
@@ -438,14 +453,14 @@ pub(super) fn sell_button(ui: &mut egui::Ui, market: &MarketInfo) -> bool {
 }
 
 /// Returns true when the checkbox was toggled.
-pub(super) fn mastered_checkbox(ui: &mut egui::Ui, mastered: &mut bool) -> bool {
+fn mastered_checkbox(ui: &mut egui::Ui, mastered: &mut bool) -> bool {
     ui.checkbox(mastered, "")
         .on_hover_text("Mastered")
         .changed()
 }
 
 /// A set name: muted once the set is mastered.
-pub(super) fn set_name_text(set: &PrimeSet, mastered: bool) -> egui::RichText {
+fn set_name_text(set: &PrimeSet, mastered: bool) -> egui::RichText {
     let name = egui::RichText::new(&set.name);
     if mastered {
         name.color(palette::MUTED)
@@ -454,7 +469,7 @@ pub(super) fn set_name_text(set: &PrimeSet, mastered: bool) -> egui::RichText {
     }
 }
 
-pub(super) fn market_link(ui: &mut egui::Ui, item_name: &str) {
+fn market_link(ui: &mut egui::Ui, item_name: &str) {
     ui.hyperlink_to(
         egui::RichText::new("Market ↗").font(theme::body(12.0)),
         market_url(item_name),

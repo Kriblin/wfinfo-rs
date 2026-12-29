@@ -1,11 +1,16 @@
 //! The lists of the database section: the prices and the items that were loaded.
 
-use super::*;
+use eframe::egui;
 
-pub(super) const CATALOG_LIST_HEIGHT: f32 = 380.0;
+use crate::{
+    database::catalog::{Catalog, CatalogSet, Search},
+    ui::theme::{self, Tone, palette, widgets},
+};
+
+const CATALOG_LIST_HEIGHT: f32 = 380.0;
 
 /// How many of how many entries are shown, such as `42 of 715`.
-pub(super) fn match_count(ui: &mut egui::Ui, shown: usize, total: usize) {
+fn match_count(ui: &mut egui::Ui, shown: usize, total: usize) {
     ui.label(
         egui::RichText::new(format!("{shown} of {total}"))
             .font(theme::mono(11.0))
@@ -13,16 +18,12 @@ pub(super) fn match_count(ui: &mut egui::Ui, shown: usize, total: usize) {
     );
 }
 
-pub(super) fn no_matches(ui: &mut egui::Ui) {
+fn no_matches(ui: &mut egui::Ui) {
     widgets::empty_state(ui, "No matches", "Try another search.", &[]);
 }
 
 /// A row with the name on the left and `add_right` laid out from the right edge.
-pub(super) fn catalog_row(
-    ui: &mut egui::Ui,
-    name: egui::RichText,
-    add_right: impl FnOnce(&mut egui::Ui),
-) {
+fn catalog_row(ui: &mut egui::Ui, name: egui::RichText, add_right: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             add_right(ui);
@@ -34,7 +35,7 @@ pub(super) fn catalog_row(
 }
 
 /// A platinum price, or a muted `no price` when the prices file has none.
-pub(super) fn price_or_none(ui: &mut egui::Ui, platinum: Option<f32>, color: egui::Color32) {
+fn price_or_none(ui: &mut egui::Ui, platinum: Option<f32>, color: egui::Color32) {
     match platinum {
         Some(platinum) => {
             widgets::platinum(ui, platinum, 13.0, color);
@@ -139,7 +140,7 @@ pub(super) fn items_list(ui: &mut egui::Ui, catalog: &Catalog, search: &Search) 
 }
 
 /// A set's name, type and price, then one row per part.
-pub(super) fn set_rows(ui: &mut egui::Ui, set: &CatalogSet) {
+fn set_rows(ui: &mut egui::Ui, set: &CatalogSet) {
     catalog_row(
         ui,
         egui::RichText::new(&set.name).color(palette::TEXT).strong(),

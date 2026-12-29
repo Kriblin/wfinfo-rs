@@ -1,7 +1,22 @@
 //! What the overlays show at one moment, and the surface that draws it: the part of the overlays
 //! that the Wayland layer-shell backend uses.
 
-use super::*;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+
+use super::{
+    AddButtons, REWARD_OVERLAY_TIMEOUT, Reward, RewardPlacement, STATUS_PILL_SIZE,
+    add_button_rects, card_positions, draw_placed_rewards, status_pill_position,
+};
+use crate::{
+    capture::monitors::XMonitor,
+    ui::{
+        snapit::{TileLabel, draw_tile_labels},
+        state::{AddTarget, RewardAdds, StatusView},
+        theme::widgets,
+    },
+};
 
 /// Everything drawn over the game at one time, for a backend that draws all overlays on one
 /// fullscreen surface (see [`OverlaySink`]).
@@ -134,7 +149,7 @@ pub fn compose_scene(
 /// Where a point in X pixels is on a surface of size `screen` (in points) that covers
 /// `monitor`. Without a monitor, the surface is taken to start at the X origin, at `scale` X
 /// pixels per point.
-pub(super) fn to_surface(
+fn to_surface(
     point: egui::Pos2,
     monitor: Option<&XMonitor>,
     screen: egui::Vec2,
@@ -151,7 +166,7 @@ pub(super) fn to_surface(
 
 /// The top-left corner of each reward card of `scene` on a surface of size `screen`, in points,
 /// that covers `monitor` (see [`draw_scene`]).
-pub(super) fn scene_card_positions(
+fn scene_card_positions(
     scene: &OverlayScene,
     screen: egui::Vec2,
     monitor: Option<&XMonitor>,
@@ -170,7 +185,7 @@ pub(super) fn scene_card_positions(
 
 /// Where a point of a surface of size `screen` (in points) that covers `monitor` is in X pixels:
 /// the reverse of [`to_surface`].
-pub(super) fn from_surface(
+fn from_surface(
     point: egui::Pos2,
     monitor: Option<&XMonitor>,
     screen: egui::Vec2,
@@ -293,5 +308,237 @@ pub fn draw_scene(
                 ui.set_width(STATUS_PILL_SIZE.x);
                 widgets::status_pill(ui, view);
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        inventory::Ownership,
+        ui::{overlay::add_button_rect, theme::Tone},
+    };
+
+    fn prime_part(name: &str) -> Reward {
+        Reward {
+            ownership: Some(Ownership {
+                owned: 0,
+                required: 1,
+                set_mastered: false,
+            }),
+            ..Reward::named(name)
+        }
+    }
+
+    #[test]
+    fn empty_scene_is_empty() {
+        assert!(OverlayScene::default().is_empty());
+        let scene = OverlayScene {
+            snapit: Some(SnapLabels {
+                labels: Vec::new(),
+                scale: 1.0,
+            }),
+            ..OverlayScene::default()
+        };
+        assert!(!scene.is_empty());
+        // Knowing the monitor alone shows nothing.
+        let scene = OverlayScene {
+            monitor: Some(XMonitor {
+                name: "DP-1".to_string(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            }),
+            ..OverlayScene::default()
+        };
+        assert!(scene.is_empty());
+    }
+
+    #[test]
+    fn x_pixels_map_onto_the_monitor_surface() {
+        let right = XMonitor {
+            name: "HDMI-A-1".to_string(),
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let screen = egui::vec2(1920.0, 1080.0);
+        assert_eq!(
+            to_surface(egui::pos2(2020.0, 50.0), Some(&right), screen, 1.0),
+            egui::pos2(100.0, 50.0)
+        );
+        // XWayland at 2x physical pixels, surface in logical points.
+        let scaled = XMonitor {
+            width: 3840,
+            height: 2160,
+            x: 0,
+            ..right
+        };
+        assert_eq!(
+            to_surface(egui::pos2(200.0, 100.0), Some(&scaled), screen, 2.0),
+            egui::pos2(100.0, 50.0)
+        );
+        assert_eq!(
+            to_surface(egui::pos2(200.0, 100.0), None, screen, 2.0),
+            egui::pos2(100.0, 50.0)
+        );
+    }
+
+    fn status(stage: crate::ui::state::ScanStage, next_change: Option<Duration>) -> StatusView {
+        StatusView {
+            stage,
+            tone: Tone::Neutral,
+            glyph: "",
+            label: String::new(),
+            detail: String::new(),
+            countdown: None,
+            next_change,
+        }
+    }
+
+    #[test]
+    fn scene_shows_rewards_until_they_time_out() {
+        use crate::ui::state::ScanStage;
+        let ui = OverlayUi {
+            enabled: true,
+            ..OverlayUi::default()
+        };
+        let at = Instant::now();
+        let shown = ShownRewards {
+            rewards: vec![Reward::named("Forma Blueprint")],
+            placement: RewardPlacement {
+                anchors: vec![egui::pos2(960.0, 491.0)],
+                scale: 1.0,
+            },
+            at,
+        };
+        let waiting = status(ScanStage::Waiting, None);
+
+        let (scene, next) = compose_scene(&ui, Some(&shown), waiting.clone(), at);
+        assert_eq!(scene.rewards, shown.rewards);
+        assert_eq!(scene.reward_placement, shown.placement);
+        assert_eq!(scene.status, None);
+        assert_eq!(next, Some(REWARD_OVERLAY_TIMEOUT));
+
+        let later = at + Duration::from_secs(4);
+        let (_, next) = compose_scene(&ui, Some(&shown), waiting.clone(), later);
+        assert_eq!(next, Some(Duration::from_secs(6)));
+
+        let expired = at + REWARD_OVERLAY_TIMEOUT;
+        let (scene, next) = compose_scene(&ui, Some(&shown), waiting, expired);
+        assert!(scene.is_empty());
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn scene_buttons_follow_the_switch_and_the_rewards() {
+        use crate::ui::state::ScanStage;
+        let mut ui = OverlayUi {
+            enabled: true,
+            add_buttons: true,
+            ..OverlayUi::default()
+        };
+        let at = Instant::now();
+        let shown = ShownRewards {
+            rewards: vec![
+                prime_part("Afuris Prime Barrel"),
+                Reward::named("Forma Blueprint"),
+            ],
+            placement: RewardPlacement {
+                anchors: vec![egui::pos2(597.0, 491.0), egui::pos2(839.0, 491.0)],
+                scale: 1.0,
+            },
+            at,
+        };
+        let waiting = status(ScanStage::Waiting, None);
+        let screen = egui::vec2(1920.0, 1080.0);
+
+        let (scene, _) = compose_scene(&ui, Some(&shown), waiting.clone(), at);
+        assert!(scene.add_buttons);
+        assert_eq!(scene.rewards_at, Some(at));
+        assert_eq!(
+            scene_add_targets(&scene, screen, None),
+            vec![AddTarget {
+                index: 0,
+                item_name: "Afuris Prime Barrel".to_string(),
+                rect: add_button_rect(egui::pos2(497.0, 491.0)),
+            }]
+        );
+
+        // Once the cards are gone, so are the buttons.
+        let expired = at + REWARD_OVERLAY_TIMEOUT;
+        let (scene, _) = compose_scene(&ui, Some(&shown), waiting.clone(), expired);
+        assert_eq!(scene.rewards_at, None);
+        assert!(scene_add_targets(&scene, screen, None).is_empty());
+
+        ui.add_buttons = false;
+        let (scene, _) = compose_scene(&ui, Some(&shown), waiting, at);
+        assert!(scene_add_targets(&scene, screen, None).is_empty());
+    }
+
+    #[test]
+    fn scene_buttons_are_reported_in_x_pixels() {
+        // A 2x monitor to the right of another: the surface is 1920 points wide, the mouse is
+        // reported in the 3840 X pixels after the first monitor's 1920.
+        let monitor = XMonitor {
+            name: "DP-2".to_string(),
+            x: 1920,
+            y: 0,
+            width: 3840,
+            height: 2160,
+        };
+        let screen = egui::vec2(1920.0, 1080.0);
+        let scene = OverlayScene {
+            rewards: vec![prime_part("Afuris Prime Barrel")],
+            reward_placement: RewardPlacement {
+                anchors: vec![egui::pos2(1920.0 + 1194.0, 982.0)],
+                scale: 2.0,
+            },
+            add_buttons: true,
+            ..OverlayScene::default()
+        };
+        // The card is at (497, 491) points on the surface.
+        let on_surface = add_button_rect(egui::pos2(497.0, 491.0));
+        let targets = scene_add_targets(&scene, screen, Some(&monitor));
+        assert_eq!(targets.len(), 1);
+        assert_eq!(
+            targets[0].rect,
+            egui::Rect::from_min_max(
+                egui::pos2(1920.0 + on_surface.min.x * 2.0, on_surface.min.y * 2.0),
+                egui::pos2(1920.0 + on_surface.max.x * 2.0, on_surface.max.y * 2.0),
+            )
+        );
+        let point = egui::pos2(659.0, 501.0);
+        assert_eq!(
+            to_surface(
+                from_surface(point, Some(&monitor), screen, 2.0),
+                Some(&monitor),
+                screen,
+                2.0
+            ),
+            point
+        );
+    }
+
+    #[test]
+    fn scene_follows_the_status_and_the_switch() {
+        use crate::ui::state::ScanStage;
+        let mut ui = OverlayUi {
+            enabled: true,
+            ..OverlayUi::default()
+        };
+        let now = Instant::now();
+        let scanning = status(ScanStage::Scanning, Some(Duration::from_millis(100)));
+
+        let (scene, next) = compose_scene(&ui, None, scanning.clone(), now);
+        assert_eq!(scene.status, Some(scanning.clone()));
+        assert_eq!(next, Some(Duration::from_millis(100)));
+
+        ui.enabled = false;
+        let (scene, next) = compose_scene(&ui, None, scanning, now);
+        assert!(scene.is_empty());
+        assert_eq!(next, None);
     }
 }
