@@ -75,6 +75,14 @@ impl LogTail {
 
     fn read(&mut self) -> io::Result<Vec<String>> {
         let metadata = fs::metadata(&self.path)?;
+        // On most file systems a directory opens and seeks like an empty file, so it would look
+        // like a log that is being watched.
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is not a file", self.path.display()),
+            ));
+        }
         let id = file_id(&metadata);
 
         let Some(attached) = &mut self.attached else {
