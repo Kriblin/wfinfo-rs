@@ -12,7 +12,9 @@ mod triggers;
 
 use detection::{Detection, run_detection};
 use live::{LiveSettings, WfinfoApp};
-use triggers::{CaptureTrigger, Hotkeys, RewardScreenState, click_watcher, log_watcher};
+use triggers::{
+    CaptureTrigger, Hotkeys, LogWatchSettings, RewardScreenState, click_watcher, spawn_log_watcher,
+};
 
 /// Extra captures when an automatic capture finds no rewards while the screen is still open.
 const MAX_RETRIES: u32 = 3;
@@ -150,18 +152,16 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     let screen_state = RewardScreenState::default();
     let auto_add = AutoAddState::new(config.auto_add, click_watcher);
 
-    if let Some(log_path) = &config.game_log_file_path {
-        log_watcher(
-            log_path.clone(),
-            event_sender.clone(),
-            config.capture_delay_ms,
-            screen_state.clone(),
-            &scan_status,
-            auto_add.clone(),
-        );
-    } else {
-        warn!("No game log file path specified, automatic detection disabled");
-    }
+    let log_watcher = spawn_log_watcher(
+        LogWatchSettings {
+            path: config.game_log_file_path.clone(),
+            capture_delay_ms: config.capture_delay_ms,
+        },
+        event_sender.clone(),
+        screen_state.clone(),
+        &scan_status,
+        auto_add.clone(),
+    );
 
     let scan_hotkey: HotKey = config.hotkey.parse()?;
     let snapit_hotkey: HotKey = config.snapit_hotkey.parse()?;
@@ -262,6 +262,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 window_title: window_title_ui.clone(),
                 auto_add: auto_add.clone(),
                 hotkeys,
+                log_watcher,
             };
             let app = MainApp::new(
                 reward_receiver,

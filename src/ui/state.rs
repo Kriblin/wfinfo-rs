@@ -282,6 +282,11 @@ impl ScanStatus {
         self.change(|inner| inner.log = LogWatch::Watching);
     }
 
+    /// No game log is configured (anymore).
+    pub fn set_log_not_set(&self) {
+        self.change(|inner| inner.log = LogWatch::NotSet);
+    }
+
     /// The game log does not exist yet; the reader waits for it.
     pub fn set_log_waiting(&self) {
         self.change(|inner| inner.log = LogWatch::Waiting);

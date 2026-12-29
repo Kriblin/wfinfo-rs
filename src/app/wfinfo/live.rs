@@ -6,7 +6,7 @@ use eframe::egui;
 use global_hotkey::hotkey::HotKey;
 use log::{info, warn};
 
-use super::triggers::{CaptureTrigger, Hotkeys};
+use super::triggers::{CaptureTrigger, Hotkeys, LogWatchSettings, LogWatcherHandle};
 
 use crate::{
     config::{Args, Config},
@@ -62,6 +62,7 @@ pub(super) struct LiveSettings {
     pub(super) window_title: WindowTitleState,
     pub(super) auto_add: AutoAddState,
     pub(super) hotkeys: Hotkeys,
+    pub(super) log_watcher: LogWatcherHandle,
 }
 
 impl LiveSettings {
@@ -108,6 +109,17 @@ impl LiveSettings {
             wanted.snapit_hotkey.clone_from(&self.current.snapit_hotkey);
         }
 
+        if (&wanted.game_log_file_path, wanted.capture_delay_ms)
+            != (
+                &self.current.game_log_file_path,
+                self.current.capture_delay_ms,
+            )
+        {
+            self.log_watcher.set(LogWatchSettings {
+                path: wanted.game_log_file_path.clone(),
+                capture_delay_ms: wanted.capture_delay_ms,
+            });
+        }
         if wanted.window_name != self.current.window_name {
             self.window_title.set(wanted.window_name.clone());
         }

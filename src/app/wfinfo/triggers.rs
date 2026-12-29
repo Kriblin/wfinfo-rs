@@ -72,6 +72,14 @@ struct RewardScreenTracker {
 }
 
 impl RewardScreenTracker {
+    /// Forgets an open screen, when another log is read from now on.
+    fn reset(&mut self) {
+        self.open_since = None;
+        self.state.set_open(false);
+        self.status.screen_closed();
+        self.auto_add.screen_closed();
+    }
+
     /// Returns true if this line should start a capture.
     fn on_line(&mut self, line: &str, now: Instant) -> bool {
         if line.contains(CLOSE_MARKER) {
@@ -111,83 +119,141 @@ impl RewardScreenTracker {
 const TAIL_INTERVAL: Duration = Duration::from_millis(100);
 /// How often a missing or unreadable game log is tried again.
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+/// How long the reader sleeps at most while no game log is set.
+const IDLE_INTERVAL: Duration = Duration::from_secs(3600);
 
-/// Reads the game log at `path` and sends a trigger for every reward screen in it.
+/// Which game log is read, and how long after a reward screen appears it is captured.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LogWatchSettings {
+    /// `None` reads no log: scans start by hotkey only.
+    pub(super) path: Option<PathBuf>,
+    pub(super) capture_delay_ms: u64,
+}
+
+/// Changes what the game log reader does while it runs. Dropping it stops the reader.
+pub(super) struct LogWatcherHandle {
+    sender: mpsc::Sender<LogWatchSettings>,
+}
+
+impl LogWatcherHandle {
+    pub(super) fn set(&self, settings: LogWatchSettings) {
+        if self.sender.send(settings).is_err() {
+            error!("The game log reader is not running");
+        }
+    }
+}
+
+/// Reads the game log and sends a trigger for every reward screen in it.
 ///
-/// The reading never stops: a log that is missing, unreadable or replaced is tried again, so
-/// the app can be started before the game. `status` shows what the reader is doing.
-pub(super) fn log_watcher(
-    path: PathBuf,
+/// The reading never stops by itself: a log that is missing, unreadable or replaced is tried
+/// again, so the app can be started before the game. `status` shows what the reader is doing.
+pub(super) fn spawn_log_watcher(
+    settings: LogWatchSettings,
     event_sender: mpsc::Sender<CaptureTrigger>,
-    capture_delay_ms: u64,
     screen_state: RewardScreenState,
     status: &ScanStatus,
     auto_add: AutoAddState,
-) {
+) -> LogWatcherHandle {
+    let (sender, control) = mpsc::channel();
+    let tracker = RewardScreenTracker {
+        open_since: None,
+        state: screen_state,
+        status: status.clone(),
+        auto_add,
+    };
     let thread_status = status.clone();
     let spawned = thread::Builder::new()
         .name("game-log".to_string())
-        .spawn(move || {
-            let status = thread_status;
-            let mut tracker = RewardScreenTracker {
-                open_since: None,
-                state: screen_state,
-                status: status.clone(),
-                auto_add,
-            };
-            let mut tail = LogTail::new(path.clone());
-            let mut shown: Option<TailState> = None;
-            loop {
-                // A panic must not end the reading or leave the status at "watching".
-                let step = panic::catch_unwind(AssertUnwindSafe(|| {
-                    let lines = tail.poll();
-                    let now = Instant::now();
-                    let mut triggered = false;
-                    for line in &lines {
-                        triggered |= tracker.on_line(line, now);
-                    }
-                    triggered
-                }));
-                let triggered = match step {
-                    Ok(triggered) => triggered,
-                    Err(payload) => {
-                        error!("Reading the game log crashed: {}", panic_message(&*payload));
-                        tail = LogTail::new(path.clone());
-                        shown = None;
-                        status.set_log_failed("Reading the game log crashed, trying again");
-                        sleep(RETRY_INTERVAL);
-                        continue;
-                    }
-                };
-
-                if shown.as_ref() != Some(tail.state()) {
-                    show_tail_state(&path, tail.state(), &status);
-                    shown = Some(tail.state().clone());
-                }
-
-                if triggered {
-                    info!("Detected, waiting for {capture_delay_ms} ms...");
-                    let event_sender = event_sender.clone();
-                    // Wait in a separate thread so the log is still read meanwhile.
-                    thread::spawn(move || {
-                        sleep(Duration::from_millis(capture_delay_ms));
-                        if let Err(err) = event_sender.send(CaptureTrigger::Automatic) {
-                            error!("Failed to send event: {err}");
-                        }
-                    });
-                }
-
-                sleep(if *tail.state() == TailState::Watching {
-                    TAIL_INTERVAL
-                } else {
-                    RETRY_INTERVAL
-                });
-            }
-        });
+        .spawn(move || watch_log(settings, &control, &event_sender, tracker, &thread_status));
     if let Err(err) = spawned {
         error!("Failed to start the game log reader: {err}");
         status.set_log_failed(format!("Cannot start the log reader: {err}"));
     }
+    LogWatcherHandle { sender }
+}
+
+/// The game log reader's thread. Returns when `control` is closed.
+fn watch_log(
+    mut settings: LogWatchSettings,
+    control: &mpsc::Receiver<LogWatchSettings>,
+    event_sender: &mpsc::Sender<CaptureTrigger>,
+    mut tracker: RewardScreenTracker,
+    status: &ScanStatus,
+) {
+    let mut tail = settings.path.clone().map(LogTail::new);
+    let mut shown: Option<TailState> = None;
+    if tail.is_none() {
+        warn!("No game log file path specified, automatic detection disabled");
+    }
+    loop {
+        let wait = if let (Some(log), Some(path)) = (&mut tail, &settings.path) {
+            // A panic must not end the reading or leave the status at "watching".
+            let step = panic::catch_unwind(AssertUnwindSafe(|| {
+                let lines = log.poll();
+                let now = Instant::now();
+                let mut triggered = false;
+                for line in &lines {
+                    triggered |= tracker.on_line(line, now);
+                }
+                triggered
+            }));
+            match step {
+                Ok(triggered) => {
+                    if shown.as_ref() != Some(log.state()) {
+                        show_tail_state(path, log.state(), status);
+                        shown = Some(log.state().clone());
+                    }
+                    if triggered {
+                        let capture_delay_ms = settings.capture_delay_ms;
+                        info!("Detected, waiting for {capture_delay_ms} ms...");
+                        let event_sender = event_sender.clone();
+                        // Wait in a separate thread so the log is still read meanwhile.
+                        thread::spawn(move || {
+                            sleep(Duration::from_millis(capture_delay_ms));
+                            if let Err(err) = event_sender.send(CaptureTrigger::Automatic) {
+                                error!("Failed to send event: {err}");
+                            }
+                        });
+                    }
+                    if *log.state() == TailState::Watching {
+                        TAIL_INTERVAL
+                    } else {
+                        RETRY_INTERVAL
+                    }
+                }
+                Err(payload) => {
+                    error!("Reading the game log crashed: {}", panic_message(&*payload));
+                    tail = Some(LogTail::new(path.clone()));
+                    shown = None;
+                    status.set_log_failed("Reading the game log crashed, trying again");
+                    RETRY_INTERVAL
+                }
+            }
+        } else {
+            IDLE_INTERVAL
+        };
+
+        let mut changed = match control.recv_timeout(wait) {
+            Ok(changed) => changed,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        // Only the newest settings count.
+        while let Ok(newer) = control.try_recv() {
+            changed = newer;
+        }
+        if changed.path != settings.path {
+            tracker.reset();
+            tail = changed.path.clone().map(LogTail::new);
+            shown = None;
+            if tail.is_none() {
+                info!("No game log is set, scans start by hotkey");
+                status.set_log_not_set();
+            }
+        }
+        settings = changed;
+    }
+    debug!("The game log reader stopped");
 }
 
 /// Logs a change of the reader's state and shows it in the UI.
@@ -661,5 +727,82 @@ mod tests {
             .rebind(&mut bound, &[(CaptureTrigger::Manual, scan)])
             .unwrap();
         assert_eq!(bound, [(CaptureTrigger::Manual, scan)]);
+    }
+
+    /// Lets the reader's thread do something, for at most a few seconds.
+    fn wait_until(mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(
+                Instant::now() < deadline,
+                "the log reader did not get there"
+            );
+            sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn reader_waits_for_the_log_and_follows_a_changed_path() {
+        use crate::ui::state::LogWatch;
+
+        let dir = std::env::temp_dir().join(format!(
+            "wfinfo-rs-triggers-test-{}-{:?}",
+            std::process::id(),
+            thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = (dir.join("EE.log"), dir.join("other.log"));
+        let _ = std::fs::remove_file(&first);
+        std::fs::write(&second, "").unwrap();
+        let append = |path: &Path, line: &str| {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            writeln!(file, "{line}").unwrap();
+        };
+
+        let status = ScanStatus::default();
+        let (event_sender, events) = mpsc::channel();
+        let handle = spawn_log_watcher(
+            LogWatchSettings {
+                path: Some(first.clone()),
+                capture_delay_ms: 0,
+            },
+            event_sender,
+            RewardScreenState::default(),
+            &status,
+            AutoAddState::new(true, |_| {}),
+        );
+
+        // The game is not running yet.
+        wait_until(|| status.log() == LogWatch::Waiting);
+        append(&first, "the game starts");
+        wait_until(|| status.log() == LogWatch::Watching);
+        append(&first, CREATED);
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(10)),
+            Ok(CaptureTrigger::Automatic)
+        );
+        append(&first, SHUT_DOWN);
+
+        handle.set(LogWatchSettings {
+            path: Some(second.clone()),
+            capture_delay_ms: 0,
+        });
+        // Written until the reader is on the second log, which it reads from its end.
+        wait_until(|| {
+            append(&second, CREATED);
+            append(&second, SHUT_DOWN);
+            events.try_recv().is_ok()
+        });
+
+        handle.set(LogWatchSettings {
+            path: None,
+            capture_delay_ms: 0,
+        });
+        wait_until(|| status.log() == LogWatch::NotSet);
     }
 }
