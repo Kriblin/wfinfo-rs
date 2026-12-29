@@ -50,7 +50,7 @@ use crate::{
     snapit::snap,
     ui::{
         auto_add::{AutoAddState, RewardScreen},
-        main_window::MainApp,
+        main_window::{MainApp, MainAppParts},
         overlay::{Reward, RewardPlacement, RewardScan, ShownRewards, refresh_ownership},
         snapit::SnapCapture,
         state::{
@@ -252,15 +252,17 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 inventory: inventory.clone(),
             };
             let app = MainApp::new(
-                reward_receiver,
-                scan_status_ui,
-                window_title_ui,
-                window_capture_ui,
+                MainAppParts {
+                    reward_receiver,
+                    scan: scan_status_ui,
+                    window_title_state: window_title_ui,
+                    window_capture_state: window_capture_ui,
+                    database: db.get(),
+                    inventory,
+                    auto_add,
+                    config_path,
+                },
                 &config_clone,
-                db.get(),
-                inventory,
-                auto_add,
-                config_path,
             )
             .with_snapit_receiver(snapit_receiver)
             .with_reward_adds(reward_adds);

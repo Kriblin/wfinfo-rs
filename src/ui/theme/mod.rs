@@ -14,7 +14,9 @@ use eframe::egui::{
 };
 
 pub use palette::Tone;
-use palette::*;
+use palette::{
+    AMBER, BG, GOLD, HAIRLINE, HAIRLINE_STRONG, MUTED, PANEL, RAISED, RAISED_HOVER, RED, TEXT,
+};
 
 const DISPLAY_FONT: &str = "ChakraPetch-SemiBold";
 const BODY_FONT: &str = "IBMPlexSans-Regular";

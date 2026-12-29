@@ -8,7 +8,7 @@ use crate::{
     capture::source::CaptureOrigin,
     database::Database,
     inventory::Inventory,
-    snapit::SnapResult,
+    snapit::{SnapItem, SnapResult},
     ui::{
         overlay::ownership_text,
         state::InventoryState,
@@ -110,32 +110,22 @@ impl SnapItApp {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let hint = [(self.hotkey.as_str(), "Snap-it")];
         let Some(capture) = &self.capture else {
-            egui::CentralPanel::no_frame()
-                .frame(egui::Frame::NONE.inner_margin(20))
-                .show(ui, |ui| {
-                    title(ui);
-                    widgets::empty_state(
-                        ui,
-                        "No scan yet",
-                        "Open the inventory in Warframe, then press the Snap-it key.",
-                        &hint,
-                    );
-                });
+            empty_window(
+                ui,
+                "No scan yet",
+                "Open the inventory in Warframe, then press the Snap-it key.",
+                &hint,
+            );
             return;
         };
         let items = &capture.result.items;
         if items.is_empty() {
-            egui::CentralPanel::no_frame()
-                .frame(egui::Frame::NONE.inner_margin(20))
-                .show(ui, |ui| {
-                    title(ui);
-                    widgets::empty_state(
-                        ui,
-                        "No prime parts recognised",
-                        "Make sure the item names are fully visible, then scan again.",
-                        &hint,
-                    );
-                });
+            empty_window(
+                ui,
+                "No prime parts recognised",
+                "Make sure the item names are fully visible, then scan again.",
+                &hint,
+            );
             return;
         }
 
@@ -151,7 +141,6 @@ impl SnapItApp {
             .map(|item| snapshot.owned(&item.item_name) != item.count)
             .collect();
         let differs_count = differs.iter().filter(|differs| **differs).count();
-        let selected_count = self.selected.iter().filter(|selected| **selected).count();
 
         egui::Panel::top("snapit-summary")
             .frame(
@@ -165,33 +154,13 @@ impl SnapItApp {
                     }),
             )
             .show(ui, |ui| {
-                title(ui);
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    widgets::stat_tile(ui, "Parts", items.len().to_string(), Tone::Neutral);
-                    widgets::stat_tile(
-                        ui,
-                        "Worth",
-                        format!("{}p", widgets::platinum_text(platinum)),
-                        Tone::Value,
-                    );
-                    widgets::stat_tile(ui, "Ducats", format!("{ducats}d"), Tone::Neutral);
-                    widgets::stat_tile(
-                        ui,
-                        "Differs from inventory",
-                        differs_count.to_string(),
-                        if differs_count > 0 {
-                            Tone::Working
-                        } else {
-                            Tone::Success
-                        },
-                    );
-                });
-                if let Some(error) = self.inventory.last_error()
-                    && widgets::banner(ui, Tone::Error, &error)
-                {
-                    self.inventory.clear_error();
-                }
+                let totals = Totals {
+                    parts: items.len(),
+                    platinum,
+                    ducats,
+                    differs_count,
+                };
+                draw_summary(ui, &totals, &self.inventory);
             });
 
         let mut apply = false;
@@ -202,123 +171,20 @@ impl SnapItApp {
                     .inner_margin(egui::Margin::symmetric(16, 8)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Select").color(palette::MUTED));
-                    if ui.add(widgets::quiet_button("All")).clicked() {
-                        self.selected
-                            .iter_mut()
-                            .for_each(|selected| *selected = true);
-                    }
-                    if ui
-                        .add(widgets::quiet_button("Changed"))
-                        .on_hover_text("Parts whose found count differs from the inventory")
-                        .clicked()
-                    {
-                        self.selected.clone_from(&differs);
-                    }
-                    if ui.add(widgets::quiet_button("None")).clicked() {
-                        self.selected
-                            .iter_mut()
-                            .for_each(|selected| *selected = false);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        apply = ui
-                            .add_enabled(
-                                selected_count > 0,
-                                widgets::primary_button(&format!(
-                                    "Apply to inventory ({selected_count})"
-                                )),
-                            )
-                            .on_hover_text(
-                                "Set the owned count of the checked parts to the found count",
-                            )
-                            .clicked();
-                        if let Some(status) = &self.status {
-                            ui.label(egui::RichText::new(status).color(palette::GREEN));
-                        }
-                    });
-                });
+                apply = draw_actions(ui, &mut self.selected, &differs, self.status.as_deref());
             });
 
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(20, 8)))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        egui::Grid::new("snapit-results")
-                            .striped(true)
-                            .num_columns(8)
-                            .spacing([18.0, 6.0])
-                            .show(ui, |ui| {
-                                for header in [
-                                    "",
-                                    "PART",
-                                    "FOUND",
-                                    "INVENTORY",
-                                    "PLAT",
-                                    "TOTAL",
-                                    "DUCATS",
-                                    "SET",
-                                ] {
-                                    ui.label(
-                                        egui::RichText::new(header)
-                                            .font(theme::display(11.0))
-                                            .color(palette::MUTED)
-                                            .extra_letter_spacing(1.0),
-                                    );
-                                }
-                                ui.end_row();
-
-                                let number = |value: String| {
-                                    egui::RichText::new(value).font(theme::mono(13.0))
-                                };
-                                for ((item, selected), differs) in
-                                    items.iter().zip(self.selected.iter_mut()).zip(&differs)
-                                {
-                                    ui.checkbox(selected, "")
-                                        .on_hover_text("Write the found count to the inventory");
-                                    ui.label(&item.item_name);
-                                    ui.label(number(item.count.to_string()));
-                                    let owned = snapshot.owned(&item.item_name);
-                                    if *differs {
-                                        ui.label(
-                                            number(format!("{owned} → {}", item.count))
-                                                .color(palette::AMBER),
-                                        )
-                                        .on_hover_text("The inventory has a different count");
-                                    } else {
-                                        ui.label(number(owned.to_string()).color(palette::MUTED));
-                                    }
-                                    ui.label(number(widgets::platinum_text(item.platinum)));
-                                    ui.label(
-                                        number(widgets::platinum_text(
-                                            item.platinum * item.count as f32,
-                                        ))
-                                        .color(palette::GOLD),
-                                    );
-                                    ui.label(number(item.ducats.to_string()));
-                                    match snapshot.ownership(&self.database, &item.item_name) {
-                                        Some(ownership) if ownership.is_needed() => {
-                                            ui.horizontal(|ui| {
-                                                widgets::tag(ui, "Needed", Tone::Needed);
-                                                ui.label(
-                                                    egui::RichText::new(ownership_text(&ownership))
-                                                        .color(palette::MUTED),
-                                                );
-                                            });
-                                        }
-                                        Some(ownership) => {
-                                            ui.weak(ownership_text(&ownership));
-                                        }
-                                        None => {
-                                            ui.label("");
-                                        }
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                draw_results(
+                    ui,
+                    items,
+                    &mut self.selected,
+                    &differs,
+                    &snapshot,
+                    &self.database,
+                );
             });
 
         if apply {
@@ -327,6 +193,187 @@ impl SnapItApp {
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         }
     }
+}
+
+/// The whole window while there is nothing to list: the title and why.
+fn empty_window(ui: &mut egui::Ui, heading: &str, text: &str, hint: &[(&str, &str)]) {
+    egui::CentralPanel::no_frame()
+        .frame(egui::Frame::NONE.inner_margin(20))
+        .show(ui, |ui| {
+            title(ui);
+            widgets::empty_state(ui, heading, text, hint);
+        });
+}
+
+/// The sums over the found parts, for the tiles at the top.
+struct Totals {
+    parts: usize,
+    platinum: f32,
+    ducats: usize,
+    /// How many parts were found in a different number than the inventory has.
+    differs_count: usize,
+}
+
+/// The title, the tiles with `totals` and the last error of `inventory`, if any.
+fn draw_summary(ui: &mut egui::Ui, totals: &Totals, inventory: &InventoryState) {
+    let Totals {
+        parts,
+        platinum,
+        ducats,
+        differs_count,
+    } = *totals;
+    title(ui);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        widgets::stat_tile(ui, "Parts", parts.to_string(), Tone::Neutral);
+        widgets::stat_tile(
+            ui,
+            "Worth",
+            format!("{}p", widgets::platinum_text(platinum)),
+            Tone::Value,
+        );
+        widgets::stat_tile(ui, "Ducats", format!("{ducats}d"), Tone::Neutral);
+        widgets::stat_tile(
+            ui,
+            "Differs from inventory",
+            differs_count.to_string(),
+            if differs_count > 0 {
+                Tone::Working
+            } else {
+                Tone::Success
+            },
+        );
+    });
+    if let Some(error) = inventory.last_error()
+        && widgets::banner(ui, Tone::Error, &error)
+    {
+        inventory.clear_error();
+    }
+}
+
+/// The row below the list: what to check, and the button that writes the checked parts to the
+/// inventory. Returns whether that button was clicked.
+fn draw_actions(
+    ui: &mut egui::Ui,
+    selected: &mut [bool],
+    differs: &[bool],
+    status: Option<&str>,
+) -> bool {
+    let selected_count = selected.iter().filter(|selected| **selected).count();
+    let mut apply = false;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Select").color(palette::MUTED));
+        if ui.add(widgets::quiet_button("All")).clicked() {
+            selected.iter_mut().for_each(|selected| *selected = true);
+        }
+        if ui
+            .add(widgets::quiet_button("Changed"))
+            .on_hover_text("Parts whose found count differs from the inventory")
+            .clicked()
+        {
+            for (selected, differs) in selected.iter_mut().zip(differs) {
+                *selected = *differs;
+            }
+        }
+        if ui.add(widgets::quiet_button("None")).clicked() {
+            selected.iter_mut().for_each(|selected| *selected = false);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            apply = ui
+                .add_enabled(
+                    selected_count > 0,
+                    widgets::primary_button(&format!("Apply to inventory ({selected_count})")),
+                )
+                .on_hover_text("Set the owned count of the checked parts to the found count")
+                .clicked();
+            if let Some(status) = status {
+                ui.label(egui::RichText::new(status).color(palette::GREEN));
+            }
+        });
+    });
+    apply
+}
+
+/// The found parts as a table, each with a box to check it.
+fn draw_results(
+    ui: &mut egui::Ui,
+    items: &[SnapItem],
+    selected: &mut [bool],
+    differs: &[bool],
+    snapshot: &Inventory,
+    database: &Database,
+) {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("snapit-results")
+                .striped(true)
+                .num_columns(8)
+                .spacing([18.0, 6.0])
+                .show(ui, |ui| {
+                    for header in [
+                        "",
+                        "PART",
+                        "FOUND",
+                        "INVENTORY",
+                        "PLAT",
+                        "TOTAL",
+                        "DUCATS",
+                        "SET",
+                    ] {
+                        ui.label(
+                            egui::RichText::new(header)
+                                .font(theme::display(11.0))
+                                .color(palette::MUTED)
+                                .extra_letter_spacing(1.0),
+                        );
+                    }
+                    ui.end_row();
+
+                    let number = |value: String| egui::RichText::new(value).font(theme::mono(13.0));
+                    for ((item, selected), differs) in
+                        items.iter().zip(selected.iter_mut()).zip(differs)
+                    {
+                        ui.checkbox(selected, "")
+                            .on_hover_text("Write the found count to the inventory");
+                        ui.label(&item.item_name);
+                        ui.label(number(item.count.to_string()));
+                        let owned = snapshot.owned(&item.item_name);
+                        if *differs {
+                            ui.label(
+                                number(format!("{owned} → {}", item.count)).color(palette::AMBER),
+                            )
+                            .on_hover_text("The inventory has a different count");
+                        } else {
+                            ui.label(number(owned.to_string()).color(palette::MUTED));
+                        }
+                        ui.label(number(widgets::platinum_text(item.platinum)));
+                        ui.label(
+                            number(widgets::platinum_text(item.platinum * item.count as f32))
+                                .color(palette::GOLD),
+                        );
+                        ui.label(number(item.ducats.to_string()));
+                        match snapshot.ownership(database, &item.item_name) {
+                            Some(ownership) if ownership.is_needed() => {
+                                ui.horizontal(|ui| {
+                                    widgets::tag(ui, "Needed", Tone::Needed);
+                                    ui.label(
+                                        egui::RichText::new(ownership_text(&ownership))
+                                            .color(palette::MUTED),
+                                    );
+                                });
+                            }
+                            Some(ownership) => {
+                                ui.weak(ownership_text(&ownership));
+                            }
+                            None => {
+                                ui.label("");
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
 }
 
 /// The window title, in the display face.

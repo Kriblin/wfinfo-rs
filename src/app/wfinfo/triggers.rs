@@ -546,14 +546,8 @@ mod tests {
         let auto_add = tracker.auto_add.clone();
         let now = Instant::now();
         let reward = Reward {
-            name: "Afuris Prime Barrel".to_string(),
-            item_name: "Afuris Prime Barrel".to_string(),
-            ownership: None,
-            platinum: 0.0,
-            ducats: 0,
             is_best: true,
-            set_info: String::new(),
-            slot: 0,
+            ..Reward::named("Afuris Prime Barrel")
         };
         let screen = RewardScreen {
             origin: CaptureOrigin::default(),

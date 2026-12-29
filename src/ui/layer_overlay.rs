@@ -62,8 +62,8 @@ use crate::{
     capture::monitors::XMonitor,
     ui::{
         overlay::{
-            OverlayScene, OverlaySink, OverlayUi, REWARD_OVERLAY_TIMEOUT, ShownRewards,
-            compose_scene, draw_scene, scene_add_targets,
+            OverlayScene, OverlaySink, OverlayUi, ShownRewards, compose_scene, draw_scene,
+            publish_add_buttons, scene_add_targets,
         },
         state::{RewardAdds, ScanStatus},
         theme,
@@ -430,12 +430,7 @@ impl OverlayState {
         };
         if let Some(screen) = surface.screen() {
             let targets = scene_add_targets(&self.scene, screen, surface.monitor.as_ref());
-            match self.scene.rewards_at.filter(|_| !targets.is_empty()) {
-                Some(scan) => self
-                    .adds
-                    .show_buttons(scan, scan + REWARD_OVERLAY_TIMEOUT, targets),
-                None => self.adds.hide_buttons(),
-            }
+            publish_add_buttons(&self.adds, self.scene.rewards_at, targets);
         }
         let outcome = draw_frame(
             surface,
