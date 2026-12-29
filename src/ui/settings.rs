@@ -349,7 +349,12 @@ impl SettingsApp {
                 status_label(ui, *tone, text);
             } else {
                 ui.label(
-                    egui::RichText::new("Changes apply after a restart.").color(palette::MUTED),
+                    egui::RichText::new(if self.events.is_some() {
+                        "Changes apply when you save."
+                    } else {
+                        "A running WFinfo-rs needs a restart to use saved changes."
+                    })
+                    .color(palette::MUTED),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -536,7 +541,7 @@ impl SettingsApp {
                     } else {
                         (
                             Tone::Success,
-                            "Saved. Changes apply after a restart.".to_string(),
+                            "Saved. Restart WFinfo-rs if it is running.".to_string(),
                         )
                     }
                 }
@@ -1178,6 +1183,6 @@ mod tests {
 
         let (tone, text) = app.status.expect("no status after saving");
         assert_eq!(tone, Tone::Success);
-        assert!(text.contains("restart"), "{text}");
+        assert_eq!(text, "Saved. Restart WFinfo-rs if it is running.");
     }
 }

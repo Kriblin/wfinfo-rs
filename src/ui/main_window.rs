@@ -493,8 +493,8 @@ impl MainApp {
                 let mut auto_add = self.auto_add.is_enabled();
                 if widgets::toggle(ui, &mut auto_add, "Auto add")
                     .on_hover_text(
-                        "Queue each relic's rewards to add your pick to the inventory. Applies \
-                         until restart; Settings keeps it.",
+                        "Queue each relic's rewards to add your pick to the inventory. For this \
+                         session; Settings keeps it.",
                     )
                     .changed()
                 {
@@ -575,7 +575,7 @@ impl MainApp {
                     }
                 });
                 ui.label(
-                    egui::RichText::new("Applies until restart. Settings stores it for good.")
+                    egui::RichText::new("For this session. Settings stores it for good.")
                         .font(theme::body(12.0))
                         .color(palette::MUTED),
                 );

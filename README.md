@@ -15,7 +15,7 @@ WFinfo-rs helps you determine the value of relic rewards in real-time by capturi
 - **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `wfinfo-rs ability-timer` key listener (`rdev`) currently require X11 (or XWayland). Under Wayland the overlays are drawn on a layer surface (`zwlr_layer_shell_v1`) where the compositor offers one (KWin, Hyprland, Sway and other wlroots compositors, niri, COSMIC; not GNOME). The layer surface goes on the monitor the game is on, which is found by matching XWayland's monitor names to the Wayland outputs. Elsewhere they are X11 windows. With a layer shell the UI then runs as a native Wayland window; without one it runs through XWayland when that is available.
 - **Prime Inventory**: Track owned prime parts and mastered sets in the *Inventory* window. Rewards show how many of a part you own versus how many the set needs and mark parts you still need. Use `+1` in the last capture result to add a reward you picked.
 - **Manual Trigger**: Trigger detection manually with a customizable hotkey (default: `F12`).
-- **Auto add**: Ported from WFinfo's *Auto Add*. When it is on, each relic reward screen of a mission is queued with the reward you picked: the card you clicked, or the best pick if you clicked none. When the mission ends, the *Auto add* window opens. *Save* adds the selected prime part to your inventory, and *Dismiss* drops the row. The window opens by itself only when the game log is set. Turn Auto add on in *Settings › Detection* (`auto_add`), or with the toggle in the main window until restart. Finding the clicked card needs X11 or XWayland.
+- **Auto add**: Ported from WFinfo's *Auto Add*. When it is on, each relic reward screen of a mission is queued with the reward you picked: the card you clicked, or the best pick if you clicked none. When the mission ends, the *Auto add* window opens. *Save* adds the selected prime part to your inventory, and *Dismiss* drops the row. The window opens by itself only when the game log is set. Turn Auto add on in *Settings › Detection* (`auto_add`), or with the toggle in the main window for the current session. Finding the clicked card needs X11 or XWayland.
 - **Snap-it**: Inspired by WFinfo's Snap-it. Open the in-game inventory and press `Shift+F12` to get the value of every prime part on the screen. The *Snap-it* window lists the parts with their stack counts, platinum and ducat values, and compares the counts with your inventory; *Apply to inventory* sets the counts of the checked parts. Labels with the values are also drawn over the item tiles, in a transparent window that stays on top of the game.
 - **UI Theme Support**: Supports various Warframe UI themes (Vitruvian, Stalker, Baruuk, Corpus, etc.).
 
@@ -112,6 +112,8 @@ If the log file is at the default location, you can simply run:
 wfinfo-rs
 ```
 
+WFinfo-rs can be started before the game: it waits for `EE.log` and keeps reading when the game replaces it.
+
 ### Controls
 - **F12**: Manually trigger screen capture and reward detection.
 - **Shift+F12**: Snap-it on the inventory screen.
@@ -120,9 +122,11 @@ wfinfo-rs
 
 WFinfo-rs uses a TOML configuration file located at `~/.config/wfinfo-rs/config.toml`.
 
+Settings saved in the app's settings window apply at once; values given on the command line stay in effect. `wfinfo-rs settings` run on its own only changes the file, which a running WFinfo-rs uses after a restart.
+
 | Option | CLI Argument | Description | Default |
 | :--- | :--- | :--- | :--- |
-| `game_log_file_path` | `-g`, `--game-log-file-path` | Path to Warframe's `EE.log` | Auto-detected |
+| `game_log_file_path` | `-g`, `--game-log-file-path` | Path to Warframe's `EE.log` | Steam's default path (see above) |
 | `window_name` | `-w`, `--window-name` | Title of the Warframe window | `Warframe` |
 | `hotkey` | `--hotkey` | Hotkey for manual detection | `F12` |
 | `snapit_hotkey` | `--snapit-hotkey` | Hotkey for Snap-it on the inventory screen | `shift+F12` |
