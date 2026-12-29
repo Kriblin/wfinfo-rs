@@ -6,10 +6,16 @@ use std::{
 };
 
 mod detection;
+mod live;
+mod log_tail;
+mod logging;
 mod triggers;
 
 use detection::{Detection, run_detection};
-use triggers::{CaptureTrigger, RewardScreenState, click_watcher, hotkey_watcher, log_watcher};
+use live::{LiveSettings, WfinfoApp};
+use triggers::{
+    CaptureTrigger, Hotkeys, LogWatchSettings, RewardScreenState, click_watcher, spawn_log_watcher,
+};
 
 /// Extra captures when an automatic capture finds no rewards while the screen is still open.
 const MAX_RETRIES: u32 = 3;
@@ -48,11 +54,12 @@ use crate::{
         overlay::{Reward, RewardPlacement, RewardScan, ShownRewards, refresh_ownership},
         snapit::SnapCapture,
         state::{
-            InventoryState, ScanKind, ScanOutcome, ScanStatus, WindowCaptureState, WindowTitleState,
+            InventoryState, ScanKind, ScanOutcome, ScanStatus, Shared, WindowCaptureState,
+            WindowTitleState,
         },
     },
 };
-use env_logger::{Builder, Env};
+use global_hotkey::hotkey::HotKey;
 use log::{debug, error, info, warn};
 
 /// Runs the main app with the parsed command-line arguments.
@@ -72,6 +79,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     });
 
     // Update configuration with command-line arguments
+    let saved_config = config.clone();
     config.update_from_args(args);
 
     // Validate configuration
@@ -80,29 +88,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
         return Err(err);
     }
 
-    // Set up logging
-    let env = Env::default()
-        .filter_or("WFINFO_RS_LOG", &config.log_level)
-        .write_style_or("WFINFO_RS_STYLE", "always");
-    let mut builder = Builder::new();
-    // libwayshot-xcap (Wayland capture in xcap) logs "Ignoring a wl_output with version < 4" as
-    // an error for every Wayland global that is not an output, on every capture. It is noise,
-    // so the module is off unless WFINFO_RS_LOG names it (e.g. `WFINFO_RS_LOG=info,libwayshot_xcap=debug`).
-    // The environment is parsed after this, so its directives win.
-    builder.filter_module("libwayshot_xcap", log::LevelFilter::Off);
-    builder.parse_env(env);
-
-    if config.log_timestamps {
-        builder.format_timestamp_secs();
-    } else {
-        builder.format_timestamp(None);
-    }
-
-    builder
-        .format_level(false)
-        .format_module_path(false)
-        .format_target(false)
-        .init();
+    let log_control = logging::init(&config.log_level, config.log_timestamps);
 
     let window_capture_state = WindowCaptureState::new(config.window_name.clone());
 
@@ -128,7 +114,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     info!("Ensuring database files are available");
     let (prices_path, items_path) = ensure_database_files(&config)?;
 
-    let db = Arc::new(Database::load_from_file(&prices_path, &items_path)?);
+    let db = Shared::new(Database::load_from_file(&prices_path, &items_path)?);
 
     info!("Loaded database");
 
@@ -144,28 +130,19 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     let screen_state = RewardScreenState::default();
     let auto_add = AutoAddState::new(config.auto_add, click_watcher);
 
-    if let Some(log_path) = &config.game_log_file_path {
-        log_watcher(
-            log_path.clone(),
-            event_sender.clone(),
-            config.capture_delay_ms,
-            screen_state.clone(),
-            scan_status.clone(),
-            auto_add.clone(),
-        );
-    } else {
-        warn!("No game log file path specified, automatic detection disabled");
-    }
-
-    // Created here, on the thread that runs the event loop below, which delivers the presses
-    // on Windows. Kept until the loop ends.
-    let _hotkeys = hotkey_watcher(
-        vec![
-            (config.hotkey.parse()?, CaptureTrigger::Manual),
-            (config.snapit_hotkey.parse()?, CaptureTrigger::SnapIt),
-        ],
-        event_sender,
+    let log_watcher = spawn_log_watcher(
+        LogWatchSettings {
+            path: config.game_log_file_path.clone(),
+            capture_delay_ms: config.capture_delay_ms,
+        },
+        event_sender.clone(),
+        screen_state.clone(),
+        &scan_status,
+        auto_add.clone(),
     );
+
+    let scan_hotkey: HotKey = config.hotkey.parse()?;
+    let snapit_hotkey: HotKey = config.snapit_hotkey.parse()?;
     let (snapit_sender, snapit_receiver) = mpsc::channel::<SnapCapture>();
 
     let window_title_state = WindowTitleState::new(config.window_name.clone());
@@ -185,6 +162,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     let window_capture_ui = window_capture_state.clone();
 
     let config_clone = config.clone();
+    let args = args.clone();
     eframe::run_native(
         "WFinfo-rs",
         options,
@@ -193,11 +171,12 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
             scan_status.attach(cc.egui_ctx.clone());
             auto_add.attach(cc.egui_ctx.clone());
             let scan_status_thread = scan_status.clone();
+            let scan_config = Shared::new(config_clone.clone());
             let worker = ScanWorker {
-                config: config_clone.clone(),
+                config: scan_config.clone(),
                 window_title: window_title_state.clone(),
                 window_capture: window_capture_state.clone(),
-                database: Arc::clone(&db),
+                database: db.clone(),
                 screen_state,
                 reward_sender,
                 auto_add: auto_add.clone(),
@@ -219,10 +198,10 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
                         if trigger == CaptureTrigger::SnapIt {
                             run_snapit(
-                                &worker.config,
+                                &worker.config.get(),
                                 &worker.window_title.get(),
                                 &worker.window_capture,
-                                &worker.database,
+                                &worker.database.get(),
                                 &snapit_sender,
                             )
                         } else {
@@ -230,12 +209,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                         }
                     }))
                     .unwrap_or_else(|payload| {
-                        let message = payload
-                            .downcast_ref::<&str>()
-                            .map(ToString::to_string)
-                            .or_else(|| payload.downcast_ref::<String>().cloned())
-                            .unwrap_or_else(|| "unknown panic".to_string());
-                        error!("Scan crashed: {message}");
+                        error!("Scan crashed: {}", panic_message(&*payload));
                         ScanOutcome::Failed("The scan crashed, see the log".to_string())
                     });
 
@@ -243,28 +217,68 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 }
             });
 
+            // Created here, on the thread that runs the event loop, which delivers the presses
+            // on Windows. A hotkey that cannot be registered (e.g. taken by another program)
+            // does not stop the other from working.
+            let mut hotkeys = Hotkeys::start(event_sender);
+            for binding in [
+                (CaptureTrigger::Manual, scan_hotkey),
+                (CaptureTrigger::SnapIt, snapit_hotkey),
+            ] {
+                if let Err((_, err)) = hotkeys.rebind(&[binding]) {
+                    error!("Failed to register hotkey {:?}: {err}", binding.1);
+                }
+            }
+
+            let (settings_sender, settings_receiver) = mpsc::channel();
+            let live = LiveSettings {
+                args,
+                saved: saved_config,
+                current: config_clone.clone(),
+                events: settings_receiver,
+                scan_config,
+                window_title: window_title_ui.clone(),
+                auto_add: auto_add.clone(),
+                hotkeys,
+                log_watcher,
+                log_control,
+                database: db.clone(),
+                database_reload: None,
+                inventory: inventory.clone(),
+            };
             let app = MainApp::new(
                 reward_receiver,
                 scan_status_ui,
                 window_title_ui,
                 window_capture_ui,
                 &config_clone,
-                db,
+                db.get(),
                 inventory,
                 auto_add,
                 config_path,
             )
             .with_snapit_receiver(snapit_receiver);
-            Ok(Box::new(match overlay_sink {
+            app.set_settings_events(settings_sender);
+            let app = match overlay_sink {
                 Some(sink) => app.with_overlay_sink(sink),
                 None => app,
-            }))
+            };
+            Ok(Box::new(WfinfoApp::new(app, live)))
         }),
     )?;
 
     // Clean up OCR resources
     shutdown_ocr();
     Ok(())
+}
+
+/// The message of a caught panic.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(ToString::to_string)
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_string())
 }
 
 /// How the overlays over the game are drawn, from `WFINFO_RS_OVERLAY`.
@@ -401,10 +415,12 @@ fn x11_event_loop_hook(_layer_overlay: bool) -> Option<eframe::EventLoopBuilderH
 
 /// What the scan thread needs to capture and recognise a reward screen.
 struct ScanWorker {
-    config: Config,
+    /// The settings in effect; each scan works with those of its start.
+    config: Shared<Config>,
     window_title: WindowTitleState,
     window_capture: WindowCaptureState,
-    database: Arc<Database>,
+    /// The database in effect; each scan works with that of its start.
+    database: Shared<Database>,
     screen_state: RewardScreenState,
     reward_sender: mpsc::Sender<RewardScan>,
     auto_add: AutoAddState,
@@ -428,6 +444,8 @@ impl ScanWorker {
             overlay_sink,
             inventory,
         } = self;
+        let config = config.get();
+        let database = &*database.get();
         let outcome;
 
         let mut retries_done = 0;

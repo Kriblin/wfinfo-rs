@@ -379,6 +379,11 @@ impl AutoAddApp {
         }
     }
 
+    /// Looks rewards up in `database` from now on.
+    pub fn set_database(&mut self, database: Arc<Database>) {
+        self.database = database;
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let entries = self.state.entries();
 

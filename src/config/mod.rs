@@ -46,7 +46,7 @@ pub enum CaptureMode {
 }
 
 /// Configuration for WFinfo-rs
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Config {
     /// Path to the `EE.log` file located in the game installation directory
     ///

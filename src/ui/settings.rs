@@ -156,7 +156,18 @@ impl SettingsState {
     }
 }
 
+/// What the settings window tells a running app.
+#[derive(Debug)]
+pub enum SettingsEvent {
+    /// These settings were saved to the config file.
+    Saved(Box<Config>),
+    /// The database files were downloaded again.
+    DatabaseUpdated,
+}
+
 pub struct SettingsApp {
+    /// The running app that applies saved settings, if the window is part of one.
+    events: Option<mpsc::Sender<SettingsEvent>>,
     state: SettingsState,
     /// The settings as last loaded or saved, to tell whether there are unsaved changes.
     saved: SettingsState,
@@ -194,6 +205,7 @@ impl SettingsApp {
         };
         let state = SettingsState::from_config(&config);
         Self {
+            events: None,
             saved: state.clone(),
             state,
             config_load_failed: status.is_some(),
@@ -210,8 +222,18 @@ impl SettingsApp {
         }
     }
 
+    /// Sends saved settings to the running app, which applies them.
+    pub fn set_events(&mut self, events: mpsc::Sender<SettingsEvent>) {
+        self.events = Some(events);
+    }
+
+    /// Shows `text` in the footer, e.g. how applying the saved settings went.
+    pub fn set_status(&mut self, tone: Tone, text: String) {
+        self.status = Some((tone, text));
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        self.poll_database_refresh();
+        self.poll_database_refresh(ui.ctx());
 
         egui::Panel::left("settings-sections")
             .resizable(false)
@@ -327,7 +349,12 @@ impl SettingsApp {
                 status_label(ui, *tone, text);
             } else {
                 ui.label(
-                    egui::RichText::new("Changes apply after a restart.").color(palette::MUTED),
+                    egui::RichText::new(if self.events.is_some() {
+                        "Changes apply when you save."
+                    } else {
+                        "A running WFinfo-rs needs a restart to use saved changes."
+                    })
+                    .color(palette::MUTED),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -335,7 +362,7 @@ impl SettingsApp {
                     .add_enabled(dirty, widgets::primary_button("Save"))
                     .clicked()
                 {
-                    self.save_settings();
+                    self.save_settings(ui.ctx());
                 }
                 if ui
                     .add_enabled(dirty, widgets::quiet_button("Revert"))
@@ -502,22 +529,37 @@ impl SettingsApp {
         }
     }
 
-    fn save_settings(&mut self) {
+    fn save_settings(&mut self, ctx: &egui::Context) {
         let config = self.state.to_config();
         self.status = Some(match config.validate() {
             Ok(()) => match config.save_to_file(&self.config_path) {
                 Ok(()) => {
                     self.saved = self.state.clone();
                     self.config_load_failed = false;
-                    (
-                        Tone::Success,
-                        "Saved. Changes apply after a restart.".to_string(),
-                    )
+                    if self.send_saved(config, ctx) {
+                        (Tone::Working, "Saved. Applying…".to_string())
+                    } else {
+                        (
+                            Tone::Success,
+                            "Saved. Restart WFinfo-rs if it is running.".to_string(),
+                        )
+                    }
                 }
                 Err(err) => (Tone::Error, format!("Save failed: {err}")),
             },
             Err(err) => (Tone::Error, format!("Not saved: {err}")),
         });
+    }
+
+    /// Hands the saved settings to the running app. Returns false if there is none.
+    fn send_saved(&self, config: Config, ctx: &egui::Context) -> bool {
+        let Some(events) = &self.events else {
+            return false;
+        };
+        let sent = events.send(SettingsEvent::Saved(Box::new(config))).is_ok();
+        // The app applies them in the main window's pass, which may be idle.
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        sent
     }
 
     fn database_section(&mut self, ui: &mut egui::Ui) {
@@ -564,7 +606,7 @@ impl SettingsApp {
         });
     }
 
-    fn poll_database_refresh(&mut self) {
+    fn poll_database_refresh(&mut self, ctx: &egui::Context) {
         let Some(receiver) = &self.database_refresh_receiver else {
             return;
         };
@@ -577,6 +619,10 @@ impl SettingsApp {
                 let tone = if failed { Tone::Error } else { Tone::Success };
                 self.status = Some((tone, database_refresh_summary(&result)));
                 self.database_refresh_result = Some(result);
+                if !failed && let Some(events) = &self.events {
+                    let _ = events.send(SettingsEvent::DatabaseUpdated);
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
                 self.reload_catalog();
                 self.database_refresh_receiver = None;
                 self.database_refresh_in_progress = false;
@@ -1108,5 +1154,35 @@ mod tests {
         assert_eq!(loaded.log_timestamps, config.log_timestamps);
         assert_eq!(loaded.capture_mode, config.capture_mode);
         assert_eq!(loaded.game_log_file_path, config.game_log_file_path);
+    }
+
+    #[test]
+    fn save_sends_the_settings_to_the_running_app() {
+        let mut app = SettingsApp::new(unique_temp_dir().join("config.toml"));
+        let (sender, receiver) = mpsc::channel();
+        app.set_events(sender);
+        app.state.window_name = "Warframe on gamescope".to_string();
+
+        app.save_settings(&egui::Context::default());
+
+        let Ok(SettingsEvent::Saved(config)) = receiver.try_recv() else {
+            panic!("the saved settings were not sent");
+        };
+        assert_eq!(config.window_name, "Warframe on gamescope");
+        assert_eq!(
+            app.status,
+            Some((Tone::Working, "Saved. Applying…".to_string()))
+        );
+    }
+
+    #[test]
+    fn save_without_a_running_app_mentions_a_restart() {
+        let mut app = SettingsApp::new(unique_temp_dir().join("config.toml"));
+
+        app.save_settings(&egui::Context::default());
+
+        let (tone, text) = app.status.expect("no status after saving");
+        assert_eq!(tone, Tone::Success);
+        assert_eq!(text, "Saved. Restart WFinfo-rs if it is running.");
     }
 }

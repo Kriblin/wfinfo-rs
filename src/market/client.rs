@@ -114,18 +114,23 @@ impl MarketClient {
     /// Prices and orders depend on the platform; `crossplay` adds crossplay-compatible orders
     /// from other platforms.
     pub fn new(platform: MarketPlatform, crossplay: bool) -> Result<Self, MarketError> {
-        let http = Client::builder()
-            .user_agent(USER_AGENT)
-            .default_headers(platform_headers(platform, crossplay))
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|err| MarketError::Transport(err.to_string()))?;
         Ok(Self {
-            http,
+            http: http_client(platform, crossplay)?,
             base_url: API_BASE_URL.to_string(),
             token: None,
             throttle: Throttle::new(MIN_REQUEST_INTERVAL),
         })
+    }
+
+    /// Asks for the prices and orders of another platform from now on. The pause between
+    /// requests carries on, so a change does not let requests through faster.
+    pub fn set_platform(
+        &mut self,
+        platform: MarketPlatform,
+        crossplay: bool,
+    ) -> Result<(), MarketError> {
+        self.http = http_client(platform, crossplay)?;
+        Ok(())
     }
 
     pub fn set_token(&mut self, token: Option<String>) {
@@ -228,6 +233,16 @@ impl MarketClient {
             .map_err(|err| MarketError::Transport(err.to_string()))?;
         parse_response(status, &text)
     }
+}
+
+/// The HTTP client, which sends the platform with every request.
+fn http_client(platform: MarketPlatform, crossplay: bool) -> Result<Client, MarketError> {
+    Client::builder()
+        .user_agent(USER_AGENT)
+        .default_headers(platform_headers(platform, crossplay))
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|err| MarketError::Transport(err.to_string()))
 }
 
 /// The global `Platform` and `Crossplay` headers. `Crossplay` is left out when false, its default.

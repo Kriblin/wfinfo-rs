@@ -416,6 +416,11 @@ impl InventoryApp {
         }
     }
 
+    /// Shows the sets and values of `database` from now on.
+    pub fn set_database(&mut self, database: Arc<Database>) {
+        self.database = database;
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let snapshot = self.inventory.read(Inventory::clone);
         let database = Arc::clone(&self.database);

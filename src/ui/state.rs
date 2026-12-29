@@ -1,7 +1,7 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -43,7 +43,8 @@ impl LastCaptureState {
 #[derive(Clone, Debug)]
 pub struct InventoryState {
     inventory: Arc<Mutex<Inventory>>,
-    path: Option<Arc<PathBuf>>,
+    /// The file changes are saved to. `None` if the inventory is not saved.
+    path: Arc<Mutex<Option<PathBuf>>>,
     revision: Arc<AtomicU64>,
     last_error: Arc<Mutex<Option<String>>>,
 }
@@ -51,7 +52,7 @@ pub struct InventoryState {
 impl InventoryState {
     /// Inventory backed by the file at `path`.
     pub fn new(inventory: Inventory, path: PathBuf) -> Self {
-        Self::build(inventory, Some(Arc::new(path)))
+        Self::build(inventory, Some(path))
     }
 
     /// Inventory that is never written to disk.
@@ -59,10 +60,10 @@ impl InventoryState {
         Self::build(inventory, None)
     }
 
-    fn build(inventory: Inventory, path: Option<Arc<PathBuf>>) -> Self {
+    fn build(inventory: Inventory, path: Option<PathBuf>) -> Self {
         Self {
             inventory: Arc::new(Mutex::new(inventory)),
-            path,
+            path: Arc::new(Mutex::new(path)),
             revision: Arc::new(AtomicU64::new(0)),
             last_error: Arc::new(Mutex::new(None)),
         }
@@ -89,8 +90,8 @@ impl InventoryState {
         }
         self.revision.fetch_add(1, Ordering::SeqCst);
 
-        if let Some(path) = &self.path {
-            let save_result = guard.save(path);
+        if let Some(path) = self.path() {
+            let save_result = guard.save(&path);
             drop(guard);
             let message = save_result.err().map(|err| {
                 error!("Failed to save inventory: {err:#}");
@@ -107,8 +108,22 @@ impl InventoryState {
         self.revision.load(Ordering::SeqCst)
     }
 
-    pub fn path(&self) -> Option<&PathBuf> {
-        self.path.as_deref()
+    pub fn path(&self) -> Option<PathBuf> {
+        self.path
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Shows `inventory`, loaded from `path`, from now on and saves changes there.
+    pub fn replace(&self, inventory: Inventory, path: PathBuf) {
+        *self
+            .inventory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = inventory;
+        *self.path.lock().unwrap_or_else(PoisonError::into_inner) = Some(path);
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.clear_error();
     }
 
     /// Shows an error in the UI, e.g. when the inventory file could not be loaded.
@@ -194,12 +209,14 @@ const COUNTDOWN_FRAME: Duration = Duration::from_millis(100);
 
 /// Whether the game log is watched for reward screens.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum LogWatch {
+pub enum LogWatch {
     /// No game log is configured.
     #[default]
     NotSet,
+    /// The game log is not there yet, e.g. the game has not been started. It is tried again.
+    Waiting,
     Watching,
-    /// A game log is configured but cannot be watched.
+    /// The game log is there but cannot be read. It is tried again.
     Failed(String),
 }
 
@@ -280,7 +297,17 @@ impl ScanStatus {
         self.change(|inner| inner.log = LogWatch::Watching);
     }
 
-    /// The configured game log cannot be watched (anymore).
+    /// No game log is configured (anymore).
+    pub fn set_log_not_set(&self) {
+        self.change(|inner| inner.log = LogWatch::NotSet);
+    }
+
+    /// The game log does not exist yet; the reader waits for it.
+    pub fn set_log_waiting(&self) {
+        self.change(|inner| inner.log = LogWatch::Waiting);
+    }
+
+    /// The game log cannot be read; the reader keeps trying.
     pub fn set_log_failed(&self, error: impl Into<String>) {
         let error = error.into();
         self.change(|inner| inner.log = LogWatch::Failed(error));
@@ -308,19 +335,11 @@ impl ScanStatus {
         });
     }
 
-    pub fn log_watched(&self) -> bool {
+    /// Whether the game log is read.
+    pub fn log(&self) -> LogWatch {
         self.inner
             .lock()
-            .is_ok_and(|inner| inner.log == LogWatch::Watching)
-    }
-
-    /// Why the configured game log is not watched, if it failed.
-    pub fn log_problem(&self) -> Option<String> {
-        let inner = self.inner.lock().ok()?;
-        match &inner.log {
-            LogWatch::Failed(error) => Some(error.clone()),
-            LogWatch::NotSet | LogWatch::Watching => None,
-        }
+            .map_or(LogWatch::NotSet, |inner| inner.log.clone())
     }
 
     pub fn view(&self, now: Instant) -> StatusView {
@@ -441,10 +460,15 @@ fn status_view(inner: &ScanStatusInner, now: Instant) -> StatusView {
             "HOTKEY ONLY",
             "Game log not set: scans start by hotkey",
         ),
+        LogWatch::Waiting => (
+            Tone::Neutral,
+            "WAITING FOR GAME",
+            "Game log not found yet: scans start by hotkey",
+        ),
         LogWatch::Failed(_) => (
             Tone::Working,
             "LOG NOT WATCHED",
-            "Game log unreadable: scans start by hotkey",
+            "Game log unreadable, retrying: scans start by hotkey",
         ),
     };
     StatusView {
@@ -455,6 +479,33 @@ fn status_view(inner: &ScanStatusInner, now: Instant) -> StatusView {
         detail: detail.to_string(),
         countdown: None,
         next_change: None,
+    }
+}
+
+/// A value that can be replaced while other threads use it.
+///
+/// [`Self::get`] gives the value of that moment; a holder keeps working with it until it asks
+/// again, so one scan never sees two versions.
+#[derive(Debug)]
+pub struct Shared<T>(Arc<Mutex<Arc<T>>>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Shared<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(Mutex::new(Arc::new(value))))
+    }
+
+    pub fn get(&self) -> Arc<T> {
+        Arc::clone(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn set(&self, value: T) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(value);
     }
 }
 
@@ -654,16 +705,19 @@ mod tests {
         status.set_log_watching();
         assert_eq!(status.view(now).label, "WATCHING");
         assert_eq!(status.view(now).next_change, None);
-        assert!(status.log_watched());
+        assert_eq!(status.log(), LogWatch::Watching);
 
-        status.set_log_failed("File watcher stopped");
+        status.set_log_waiting();
+        assert_eq!(status.view(now).label, "WAITING FOR GAME");
+        assert_eq!(status.log(), LogWatch::Waiting);
+
+        status.set_log_failed("Permission denied");
         let view = status.view(now);
         assert_eq!(view.label, "LOG NOT WATCHED");
         assert_eq!(view.tone, Tone::Working);
-        assert!(!status.log_watched());
         assert_eq!(
-            status.log_problem().as_deref(),
-            Some("File watcher stopped")
+            status.log(),
+            LogWatch::Failed("Permission denied".to_string())
         );
     }
 
@@ -789,5 +843,44 @@ mod tests {
 
         state.set_not_found("Warframe Test".to_string());
         assert_eq!(state.status_label(), "No Window 'Warframe Test' found");
+    }
+
+    #[test]
+    fn replaced_inventory_is_shown_and_saved_to_its_file() {
+        let state = InventoryState::in_memory(Inventory::default());
+        let clone = state.clone();
+        state.set_error("Failed to load inventory".to_string());
+        let revision = state.revision();
+        let path = std::env::temp_dir().join(format!(
+            "wfinfo-rs-state-test-{}-inventory.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let mut other = Inventory::default();
+        other.set_mastered("Titania Prime", true);
+
+        state.replace(other.clone(), path.clone());
+
+        assert_eq!(clone.read(Inventory::clone), other);
+        assert_eq!(clone.path(), Some(path.clone()));
+        assert!(clone.revision() > revision);
+        assert_eq!(clone.last_error(), None);
+
+        clone.update(|inventory| inventory.set_mastered("Titania Prime", false));
+        assert!(path.exists(), "the change was not saved to the new file");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn shared_value_is_replaced_for_all_clones() {
+        let shared = Shared::new(1);
+        let clone = shared.clone();
+        let held = clone.get();
+
+        shared.set(2);
+
+        assert_eq!(*clone.get(), 2);
+        // A holder keeps the value it took.
+        assert_eq!(*held, 1);
     }
 }

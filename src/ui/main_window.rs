@@ -16,7 +16,7 @@ use crate::{
         monitors::{XMonitor, first_monitor, image_to_screen, list_monitors, monitor_of_rect},
         source::find_window_by_title,
     },
-    config::{CaptureMode, Config},
+    config::{CaptureMode, Config, MarketPlatform},
     database::Database,
     market::MarketHandle,
     ui::{
@@ -29,13 +29,13 @@ use crate::{
             SnapLabels, card_positions, draw_placed_rewards, draw_reward_list, refresh_ownership,
             status_pill_position,
         },
-        settings::SettingsApp,
+        settings::{SettingsApp, SettingsEvent},
         snapit::{
             SnapCapture, SnapItApp, TileLabel, draw_tile_labels, overlay_bounds, tile_labels,
         },
         state::{
-            InventoryState, LastCaptureState, MainUiState, ScanStatus, WindowCaptureState,
-            WindowTitleState,
+            InventoryState, LastCaptureState, LogWatch, MainUiState, ScanStatus,
+            WindowCaptureState, WindowTitleState,
         },
         theme::{self, Tone, palette, widgets},
     },
@@ -62,6 +62,9 @@ pub struct MainApp {
     ownership_revision: u64,
     inventory_open: Arc<AtomicBool>,
     inventory_app: Arc<Mutex<InventoryApp>>,
+    market: MarketHandle,
+    /// The platform and crossplay setting the market prices are fetched for.
+    market_platform: (MarketPlatform, bool),
     market_open: Arc<AtomicBool>,
     market_app: Arc<Mutex<MarketApp>>,
     snapit_receiver: Option<mpsc::Receiver<SnapCapture>>,
@@ -264,7 +267,9 @@ impl MainApp {
                 market.clone(),
             ))),
             market_open: Arc::new(AtomicBool::new(false)),
-            market_app: Arc::new(Mutex::new(MarketApp::new(market))),
+            market_app: Arc::new(Mutex::new(MarketApp::new(market.clone()))),
+            market,
+            market_platform: (config.market_platform, config.market_crossplay),
             ownership_revision: inventory.revision(),
             snapit_receiver: None,
             snapit_open: Arc::new(AtomicBool::new(false)),
@@ -287,6 +292,73 @@ impl MainApp {
             overlay_sink: None,
             game_monitor: None,
             overlay_sink_failure_shown: false,
+        }
+    }
+
+    /// Sends the settings saved in the settings window to `events`, to be applied.
+    pub fn set_settings_events(&self, events: mpsc::Sender<SettingsEvent>) {
+        if let Ok(mut settings) = self.settings_app.lock() {
+            settings.set_events(events);
+        }
+    }
+
+    /// Shows in the settings window how applying the saved settings went.
+    pub fn show_settings_status(&self, tone: Tone, text: String) {
+        if let Ok(mut settings) = self.settings_app.lock() {
+            settings.set_status(tone, text);
+        }
+    }
+
+    /// Uses `database`, loaded again while the app runs, in every window.
+    pub fn set_database(&mut self, database: Arc<Database>) {
+        if let Ok(mut app) = self.inventory_app.lock() {
+            app.set_database(Arc::clone(&database));
+        }
+        if let Ok(mut app) = self.snapit_app.lock() {
+            app.set_database(Arc::clone(&database));
+        }
+        if let Ok(mut app) = self.auto_add_app.lock() {
+            app.set_database(Arc::clone(&database));
+        }
+        self.database = database;
+        self.refresh_ownership();
+    }
+
+    /// Follows settings that changed while the app runs.
+    pub fn apply_config(&mut self, config: &Config) {
+        if self.capture_mode != config.capture_mode {
+            self.capture_mode = config.capture_mode.clone();
+            match self.capture_mode {
+                CaptureMode::Window => {
+                    find_window_by_title(
+                        &self.window_title_state.get(),
+                        &self.window_capture_state,
+                    );
+                }
+                CaptureMode::Monitor => self
+                    .window_capture_state
+                    .set_found("Primary Monitor".to_string()),
+            }
+        }
+        if self.snapit_hotkey != config.snapit_hotkey {
+            self.snapit_hotkey.clone_from(&config.snapit_hotkey);
+            if let Ok(mut snapit) = self.snapit_app.lock() {
+                snapit.set_hotkey(config.snapit_hotkey.clone());
+            }
+        }
+        self.scan_hotkey.clone_from(&config.hotkey);
+        let market_platform = (config.market_platform, config.market_crossplay);
+        if self.market_platform != market_platform {
+            self.market_platform = market_platform;
+            self.market
+                .set_platform(config.market_platform, config.market_crossplay);
+        }
+        let title = self.window_title_state.get();
+        if title != self.window_title_input.trim() {
+            if self.capture_mode == CaptureMode::Window {
+                find_window_by_title(&title, &self.window_capture_state);
+            }
+            self.window_title_input = title;
         }
     }
 
@@ -326,6 +398,11 @@ impl MainApp {
             return;
         }
         self.ownership_revision = revision;
+        self.refresh_ownership();
+    }
+
+    /// Recomputes what is owned of the shown rewards.
+    fn refresh_ownership(&mut self) {
         if let Some(rewards) = self.last_capture_state.rewards_mut() {
             refresh_ownership(rewards, &self.database, &self.inventory);
         }
@@ -416,8 +493,8 @@ impl MainApp {
                 let mut auto_add = self.auto_add.is_enabled();
                 if widgets::toggle(ui, &mut auto_add, "Auto add")
                     .on_hover_text(
-                        "Queue each relic's rewards to add your pick to the inventory. Applies \
-                         until restart; Settings keeps it.",
+                        "Queue each relic's rewards to add your pick to the inventory. For this \
+                         session; Settings keeps it.",
                     )
                     .changed()
                 {
@@ -498,7 +575,7 @@ impl MainApp {
                     }
                 });
                 ui.label(
-                    egui::RichText::new("Applies until restart. Settings stores it for good.")
+                    egui::RichText::new("For this session. Settings stores it for good.")
                         .font(theme::body(12.0))
                         .color(palette::MUTED),
                 );
@@ -510,7 +587,7 @@ impl MainApp {
         widgets::section_label(ui, "Last relic");
         ui.add_space(4.0);
         let scan_hint = [(self.scan_hotkey.as_str(), "scan now")];
-        let log_problem = self.ui_state.scan.log_problem();
+        let log = self.ui_state.scan.log();
         match self.last_capture_state.rewards() {
             Some([]) => widgets::empty_state(
                 ui,
@@ -525,27 +602,25 @@ impl MainApp {
                         draw_reward_list(ui, rewards, Some(&self.inventory));
                     });
             }
-            None if log_problem.is_some() => widgets::empty_state(
-                ui,
-                "No relic yet",
-                &format!(
-                    "Could not read the game log: {}. Check its path in Settings.",
-                    log_problem.as_deref().unwrap_or_default()
-                ),
-                &scan_hint,
-            ),
-            None if self.ui_state.scan.log_watched() => widgets::empty_state(
-                ui,
-                "No relic yet",
-                "Open a relic reward screen: the scan starts by itself.",
-                &scan_hint,
-            ),
-            None => widgets::empty_state(
-                ui,
-                "No relic yet",
-                "Set the game log in Settings to scan reward screens automatically.",
-                &scan_hint,
-            ),
+            None => {
+                let hint = match log {
+                    LogWatch::Watching => {
+                        "Open a relic reward screen: the scan starts by itself.".to_string()
+                    }
+                    LogWatch::Waiting => "The game log is not there yet. Start Warframe: the \
+                                          scan then starts by itself."
+                        .to_string(),
+                    LogWatch::Failed(problem) => format!(
+                        "Could not read the game log: {problem}. WFinfo-rs keeps trying; check \
+                         its path in Settings."
+                    ),
+                    LogWatch::NotSet => {
+                        "Set the game log in Settings to scan reward screens automatically."
+                            .to_string()
+                    }
+                };
+                widgets::empty_state(ui, "No relic yet", &hint, &scan_hint);
+            }
         }
     }
 
