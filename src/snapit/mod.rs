@@ -18,7 +18,7 @@ use crate::{
     theme::Theme,
 };
 
-use layout::{Rect, count_window, find_count, find_names};
+use layout::{Rect, TextGroup, count_window, find_count, find_names, label_area, unread_cells};
 
 /// A prime part recognized on the inventory screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,35 +75,65 @@ fn strip_brackets(text: &str) -> String {
 /// digits next to the check mark are read, which makes it more reliable than the words of the
 /// whole screen, where icons and art sometimes change a digit. The words are the fallback when
 /// the window cannot be read.
+///
+/// `read_label` reads the name of one tile on its own. It is asked for the tiles between the
+/// recognized ones whose name matched no part: in the words of the whole screen a name is
+/// sometimes garbled or missing.
 pub fn recognize_items(
     words: &[Word],
     image_height: u32,
     database: &Database,
     mut read_count: impl FnMut(Rect) -> Option<u32>,
+    mut read_label: impl FnMut(Rect) -> Option<(String, Rect)>,
 ) -> Vec<SnapItem> {
-    let mut items: Vec<SnapItem> = Vec::new();
-    for name in find_names(words, image_height) {
-        // Built items show their rank ("Ash Prime [30]"); parts never do.
-        if has_rank(&name.text) {
-            debug!("Snap-it: skipping built item {:?}", name.text);
-            continue;
-        }
+    let mut item_for = |name: &TextGroup| -> Option<SnapItem> {
         let needle = normalize_string(&strip_brackets(&name.text));
         let Some((set, part)) = database.find_part(&needle) else {
             debug!("Snap-it: no part for {:?}", name.text);
-            continue;
+            return None;
         };
         debug!("Snap-it: {:?} -> {}", name.text, part.name);
-        items.push(SnapItem {
+        Some(SnapItem {
             item_name: part.name.clone(),
             set_name: set.name.clone(),
-            count: read_count(count_window(&name, image_height))
-                .or_else(|| find_count(words, &name, image_height))
+            count: read_count(count_window(name, image_height))
+                .or_else(|| find_count(words, name, image_height))
                 .unwrap_or(1),
             rect: name.rect,
             platinum: part.platinum,
             ducats: part.ducats,
-        });
+        })
+    };
+
+    let mut items: Vec<SnapItem> = Vec::new();
+    // Names that need no second look: parts, and built items.
+    let mut settled: Vec<TextGroup> = Vec::new();
+    for name in find_names(words, image_height) {
+        // Built items show their rank ("Ash Prime [30]"); parts never do.
+        if has_rank(&name.text) {
+            debug!("Snap-it: skipping built item {:?}", name.text);
+            settled.push(name);
+        } else if let Some(item) = item_for(&name) {
+            items.push(item);
+            settled.push(name);
+        }
+    }
+
+    for (column_center, row_bottom) in unread_cells(&settled, image_height) {
+        let Some((text, rect)) = read_label(label_area(column_center, row_bottom, image_height))
+        else {
+            continue;
+        };
+        debug!("Snap-it: read again at column {column_center}, row {row_bottom}: {text:?}");
+        if has_rank(&text) {
+            continue;
+        }
+        let name = TextGroup {
+            text,
+            rect,
+            column_center,
+        };
+        items.extend(item_for(&name));
     }
     sort_in_screen_order(&mut items);
     items
@@ -159,8 +189,15 @@ pub fn snap_with_theme(
             None
         }
     };
+    let read_label = |area: Rect| match ocr::read_label(image, &theme, area) {
+        Ok(label) => label,
+        Err(err) => {
+            debug!("Snap-it: failed to read the name at {area:?}: {err}");
+            None
+        }
+    };
     Ok(SnapResult {
-        items: recognize_items(&words, image.height(), database, read_count),
+        items: recognize_items(&words, image.height(), database, read_count, read_label),
         theme,
         image_width: image.width(),
         image_height: image.height(),
@@ -218,6 +255,122 @@ mod tests {
             strip_brackets("Sagek Prime Blueprint"),
             "Sagek Prime Blueprint"
         );
+    }
+
+    fn word(text: &str, left: i32, top: i32, width: i32) -> Word {
+        Word {
+            text: text.to_string(),
+            left,
+            top,
+            width,
+            height: 16,
+            confidence: 90.0,
+        }
+    }
+
+    /// The words of a two-line name ("Sagek Prime" over `part`) on the tile centered at
+    /// `center`, in the row whose names end at 381.
+    fn name_words(center: i32, first: &str, part: &str) -> Vec<Word> {
+        vec![
+            word(first, center - 62, 343, 60),
+            word("Prime", center + 4, 343, 58),
+            word(part, center - 39, 365, 78),
+        ]
+    }
+
+    fn names(items: &[SnapItem]) -> Vec<&str> {
+        items.iter().map(|item| item.item_name.as_str()).collect()
+    }
+
+    #[test]
+    fn name_that_matched_no_part_is_read_again() {
+        let db = Database::load_test_data().expect("Failed to load database");
+        // Three tiles; the name in the middle was garbled.
+        let mut words = name_words(170, "Sagek", "Barrel");
+        words.extend(name_words(378, "Sa", "ek"));
+        words.extend(name_words(585, "Sagek", "Receiver"));
+
+        let mut asked = Vec::new();
+        let items = recognize_items(
+            &words,
+            1080,
+            &db,
+            |_| None,
+            |area| {
+                asked.push(area);
+                let rect = Rect {
+                    left: 316,
+                    top: 343,
+                    right: 440,
+                    bottom: 381,
+                };
+                Some(("Sagek Prime Blueprint".to_string(), rect))
+            },
+        );
+        assert_eq!(
+            names(&items),
+            [
+                "Sagek Prime Barrel",
+                "Sagek Prime Blueprint",
+                "Sagek Prime Receiver"
+            ]
+        );
+        assert_eq!(asked.len(), 1);
+        assert!((asked[0].center_x() - 378).abs() <= 2, "{asked:?}");
+        assert!(asked[0].top < 343 && asked[0].bottom > 381, "{asked:?}");
+    }
+
+    #[test]
+    fn read_again_counts_like_any_other_tile() {
+        let db = Database::load_test_data().expect("Failed to load database");
+        let mut words = name_words(170, "Sagek", "Barrel");
+        words.extend(name_words(585, "Sagek", "Receiver"));
+        let rect = Rect {
+            left: 316,
+            top: 343,
+            right: 440,
+            bottom: 381,
+        };
+        let items = recognize_items(
+            &words,
+            1080,
+            &db,
+            // The count window of the tile in the middle.
+            |window| ((window.center_x() - 332).abs() < 20).then_some(3),
+            |_| Some(("Sagek Prime Blueprint".to_string(), rect)),
+        );
+        let counts: Vec<u32> = items.iter().map(|item| item.count).collect();
+        assert_eq!(counts, [1, 3, 1]);
+        assert_eq!(items[1].rect, rect);
+    }
+
+    #[test]
+    fn built_items_and_empty_tiles_are_not_parts() {
+        let db = Database::load_test_data().expect("Failed to load database");
+        let mut words = name_words(170, "Sagek", "Barrel");
+        // A built item with its rank: nothing to read again.
+        words.extend([word("Ash", 340, 365, 30), word("Prime", 376, 365, 50)]);
+        words.push(word("[30]", 432, 365, 30));
+        words.extend(name_words(793, "Sagek", "Receiver"));
+
+        let mut asked = 0;
+        let items = recognize_items(
+            &words,
+            1080,
+            &db,
+            |_| None,
+            |_| {
+                asked += 1;
+                // The tile in the third column is empty; a rank read on a second look is
+                // no part either.
+                (asked > 1).then(|| ("Sagek Prime [30]".to_string(), Rect::of_word(&words[0])))
+            },
+        );
+        assert_eq!(
+            names(&items),
+            ["Sagek Prime Barrel", "Sagek Prime Receiver"]
+        );
+        assert_eq!(asked, 1);
     }
 
     /// Runs Snap-it on every screenshot in `test-images/snapit/` and compares the result with

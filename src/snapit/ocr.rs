@@ -5,7 +5,7 @@ use palette::{FromColor, Hsl, Srgb};
 
 use crate::{
     error::Result,
-    ocr::{Word, image_to_words, line_to_words, with_ocr},
+    ocr::{Word, block_to_words, image_to_words, line_to_words, with_ocr},
     snapit::layout::{Rect, parse_count},
     theme::Theme,
 };
@@ -312,6 +312,66 @@ pub fn read_count(image: &DynamicImage, theme: &Theme, window: Rect) -> Result<O
     let words = with_ocr(|ocr| line_to_words(ocr, &padded))?;
     let text: String = words.iter().map(|word| word.text.as_str()).collect();
     Ok(parse_count(&text))
+}
+
+/// Text-colored pixels a label area needs at 1080p to be read: less is an empty tile or a
+/// speck of art, and far less than the shortest name.
+const MIN_LABEL_INK: f32 = 30.0;
+
+/// Reads the name in `area` of the screenshot (see [`crate::snapit::layout::label_area`]) on
+/// its own. Returns the text and where it is in the screenshot, or `None` if the area is
+/// empty.
+///
+/// Read alone, a name comes out right more often than in the pass over the whole screen,
+/// where its neighbours and the item art take part in how Tesseract splits the page.
+pub fn read_label(
+    image: &DynamicImage,
+    theme: &Theme,
+    area: Rect,
+) -> Result<Option<(String, Rect)>> {
+    let scale = image.height() as f32 / 1080.0;
+    let left = area.left.clamp(0, image.width() as i32) as u32;
+    let top = area.top.clamp(0, image.height() as i32) as u32;
+    let right = area.right.clamp(0, image.width() as i32) as u32;
+    let bottom = area.bottom.clamp(0, image.height() as i32) as u32;
+    if right <= left || bottom <= top {
+        return Ok(None);
+    }
+    let crop = image.crop_imm(left, top, right - left, bottom - top);
+    let mask = text_mask(&crop, theme);
+    let ink = mask.pixels().filter(|pixel| pixel.0[0] == 0).count();
+    if (ink as f32) < MIN_LABEL_INK * scale * scale {
+        return Ok(None);
+    }
+    let filtered = upscale(mask);
+    let border = 10;
+    let mut padded = GrayImage::from_pixel(
+        filtered.width() + 2 * border,
+        filtered.height() + 2 * border,
+        Luma([255]),
+    );
+    image::imageops::replace(&mut padded, &filtered, i64::from(border), i64::from(border));
+    let words = with_ocr(|ocr| block_to_words(ocr, &padded))?;
+
+    let to_screen = |word: &Word| {
+        let (x, y) = (word.left - border as i32, word.top - border as i32);
+        let upscale = UPSCALE as i32;
+        Rect {
+            left: left as i32 + x / upscale,
+            top: top as i32 + y / upscale,
+            right: left as i32 + (x + word.width) / upscale,
+            bottom: top as i32 + (y + word.height) / upscale,
+        }
+    };
+    let read: Vec<&Word> = words
+        .iter()
+        .filter(|word| word.text.chars().any(char::is_alphanumeric))
+        .collect();
+    let Some(rect) = read.iter().map(|word| to_screen(word)).reduce(Rect::union) else {
+        return Ok(None);
+    };
+    let text: Vec<&str> = read.iter().map(|word| word.text.as_str()).collect();
+    Ok(Some((text.join(" "), rect)))
 }
 
 /// Reads all words of the screenshot. Positions are in screenshot pixels.

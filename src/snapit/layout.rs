@@ -35,6 +35,14 @@ const COUNT_WORD_TOP: f32 = -182.0;
 const COUNT_WORD_BOTTOM: f32 = -148.0;
 /// Right of this, relative to the center of the tile column, is item art.
 const COUNT_WORD_RIGHT: f32 = 6.0;
+/// The area with the name of a tile, relative to the center of its column and the bottom of
+/// the names in its row. A name has at most two lines of 21 px; a descender reaches 5 px
+/// lower.
+const LABEL_HALF_WIDTH: f32 = 100.0;
+const LABEL_TOP: f32 = -48.0;
+const LABEL_BOTTOM: f32 = 8.0;
+/// Names in one row of tiles end at the same height, give or take a descender.
+const ROW_TOLERANCE: f32 = 12.0;
 /// Left of this, relative to the center of the tile column, is the check mark, not the count.
 const COUNT_NUMBER_LEFT: f32 = -64.0;
 /// Height range of label words at 1080p; anything else is noise from the item art.
@@ -319,6 +327,60 @@ pub fn find_count(words: &[Word], name: &TextGroup, image_height: u32) -> Option
         .find_map(|word| parse_count(&word.text))
 }
 
+/// The area of the screenshot with the name of the tile in the column at `column_center`,
+/// in the row whose names end at `row_bottom`.
+pub fn label_area(column_center: i32, row_bottom: i32, image_height: u32) -> Rect {
+    let scale = scale_for(image_height);
+    let (center, bottom) = (column_center as f32, row_bottom as f32);
+    Rect {
+        left: (center - LABEL_HALF_WIDTH * scale) as i32,
+        top: (bottom + LABEL_TOP * scale) as i32,
+        right: (center + LABEL_HALF_WIDTH * scale) as i32,
+        bottom: (bottom + LABEL_BOTTOM * scale) as i32,
+    }
+}
+
+/// Tiles whose name is not among `settled`, the names that were made sense of, as (center of
+/// the column, bottom of the names in the row).
+///
+/// Only rows and the span of columns with a settled name are looked at: there the grid is
+/// known. Such a tile is empty, or its name was read badly in the pass over the whole screen.
+pub fn unread_cells(settled: &[TextGroup], image_height: u32) -> Vec<(i32, i32)> {
+    let scale = scale_for(image_height);
+    let pitch = COLUMN_PITCH * scale;
+    let tolerance = (ROW_TOLERANCE * scale) as i32;
+    let centers = settled.iter().map(|name| name.column_center);
+    let (Some(first), Some(last)) = (centers.clone().min(), centers.max()) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<i32> = Vec::new();
+    for name in settled {
+        if !rows
+            .iter()
+            .any(|row| (row - name.rect.bottom).abs() <= tolerance)
+        {
+            rows.push(name.rect.bottom);
+        }
+    }
+    rows.sort_unstable();
+
+    let columns = ((last - first) as f32 / pitch).round() as i32;
+    let mut cells = Vec::new();
+    for row in rows {
+        for column in 0..=columns {
+            let center = first + (column as f32 * pitch).round() as i32;
+            let read = settled.iter().any(|name| {
+                ((name.column_center - center).abs() as f32) < pitch / 2.0
+                    && (name.rect.bottom - row).abs() <= tolerance
+            });
+            if !read {
+                cells.push((center, row));
+            }
+        }
+    }
+    cells
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,6 +622,40 @@ mod tests {
         assert!(holds(170 - 85, 830 - 175));
         assert!(holds(170 - 85, 830 - 180));
         assert!(holds(170 - 80, 830 - 164));
+    }
+
+    #[test]
+    fn cells_without_a_settled_name_are_unread() {
+        // Two rows of three columns (170, 378, 585); a one-line name ends higher up than one
+        // with a descender in the same row.
+        let settled = [
+            name_at(104, 343, 237, 381),
+            name_at(520, 343, 650, 386),
+            name_at(312, 787, 444, 830),
+        ];
+        let cells = unread_cells(&settled, 1080);
+        assert_eq!(cells.len(), 3);
+        let near = |cell: (i32, i32), center: i32, bottom: i32| {
+            (cell.0 - center).abs() <= 2 && cell.1 == bottom
+        };
+        assert!(near(cells[0], 378, 381), "{cells:?}");
+        assert!(near(cells[1], 170, 830), "{cells:?}");
+        assert!(near(cells[2], 585, 830), "{cells:?}");
+        assert_eq!(unread_cells(&[], 1080), []);
+    }
+
+    #[test]
+    fn label_area_holds_a_two_line_name() {
+        let area = label_area(170, 830, 1080);
+        assert_eq!(
+            area,
+            Rect {
+                left: 70,
+                top: 782,
+                right: 270,
+                bottom: 838
+            }
+        );
     }
 
     #[test]
