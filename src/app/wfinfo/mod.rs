@@ -8,6 +8,7 @@ use std::{
 mod detection;
 mod live;
 mod log_tail;
+mod logging;
 mod triggers;
 
 use detection::{Detection, run_detection};
@@ -58,7 +59,6 @@ use crate::{
         },
     },
 };
-use env_logger::{Builder, Env};
 use global_hotkey::hotkey::HotKey;
 use log::{debug, error, info, warn};
 
@@ -88,29 +88,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
         return Err(err);
     }
 
-    // Set up logging
-    let env = Env::default()
-        .filter_or("WFINFO_RS_LOG", &config.log_level)
-        .write_style_or("WFINFO_RS_STYLE", "always");
-    let mut builder = Builder::new();
-    // libwayshot-xcap (Wayland capture in xcap) logs "Ignoring a wl_output with version < 4" as
-    // an error for every Wayland global that is not an output, on every capture. It is noise,
-    // so the module is off unless WFINFO_RS_LOG names it (e.g. `WFINFO_RS_LOG=info,libwayshot_xcap=debug`).
-    // The environment is parsed after this, so its directives win.
-    builder.filter_module("libwayshot_xcap", log::LevelFilter::Off);
-    builder.parse_env(env);
-
-    if config.log_timestamps {
-        builder.format_timestamp_secs();
-    } else {
-        builder.format_timestamp(None);
-    }
-
-    builder
-        .format_level(false)
-        .format_module_path(false)
-        .format_target(false)
-        .init();
+    let log_control = logging::init(&config.log_level, config.log_timestamps);
 
     let window_capture_state = WindowCaptureState::new(config.window_name.clone());
 
@@ -263,6 +241,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 auto_add: auto_add.clone(),
                 hotkeys,
                 log_watcher,
+                log_control,
             };
             let app = MainApp::new(
                 reward_receiver,

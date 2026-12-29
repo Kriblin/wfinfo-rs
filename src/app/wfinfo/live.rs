@@ -6,7 +6,10 @@ use eframe::egui;
 use global_hotkey::hotkey::HotKey;
 use log::{info, warn};
 
-use super::triggers::{CaptureTrigger, Hotkeys, LogWatchSettings, LogWatcherHandle};
+use super::{
+    logging::LogControl,
+    triggers::{CaptureTrigger, Hotkeys, LogWatchSettings, LogWatcherHandle},
+};
 
 use crate::{
     config::{Args, Config},
@@ -63,6 +66,7 @@ pub(super) struct LiveSettings {
     pub(super) auto_add: AutoAddState,
     pub(super) hotkeys: Hotkeys,
     pub(super) log_watcher: LogWatcherHandle,
+    pub(super) log_control: LogControl,
 }
 
 impl LiveSettings {
@@ -119,6 +123,18 @@ impl LiveSettings {
                 path: wanted.game_log_file_path.clone(),
                 capture_delay_ms: wanted.capture_delay_ms,
             });
+        }
+        if (&wanted.log_level, wanted.log_timestamps)
+            != (&self.current.log_level, self.current.log_timestamps)
+        {
+            let level_applied = self
+                .log_control
+                .apply(&wanted.log_level, wanted.log_timestamps);
+            if !level_applied && wanted.log_level != self.current.log_level {
+                report
+                    .notes
+                    .push("WFINFO_RS_LOG sets the log level.".to_string());
+            }
         }
         if wanted.window_name != self.current.window_name {
             self.window_title.set(wanted.window_name.clone());
