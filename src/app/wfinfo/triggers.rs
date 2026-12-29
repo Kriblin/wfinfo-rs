@@ -285,19 +285,29 @@ fn show_tail_state(path: &Path, state: &TailState, status: &ScanStatus) {
 pub(super) fn click_watcher(auto_add: AutoAddState, reward_adds: RewardAdds) {
     thread::spawn(move || {
         let mut position = (0.0, 0.0);
+        // Logged once, to tell a listener that runs but is sent nothing from one that works.
+        let mut seen = false;
         auto_add.set_click_tracking(ClickTracking::Active);
+        info!("Listening for the mouse (auto add, + buttons of the reward cards)");
         let listener = auto_add.clone();
-        let result = rdev::listen(move |event| match event.event_type {
-            rdev::EventType::MouseMove { x, y } => {
-                position = (x, y);
-                reward_adds.pointer_moved(x, y);
+        let result = rdev::listen(move |event| {
+            if !seen {
+                seen = true;
+                info!("The mouse listener receives events");
             }
-            rdev::EventType::ButtonPress(rdev::Button::Left) => {
-                let now = Instant::now();
-                listener.click(position.0, position.1, now);
-                reward_adds.click(position.0, position.1, now);
+            match event.event_type {
+                rdev::EventType::MouseMove { x, y } => {
+                    position = (x, y);
+                    reward_adds.pointer_moved(x, y);
+                }
+                rdev::EventType::ButtonPress(rdev::Button::Left) => {
+                    let now = Instant::now();
+                    listener.click(position.0, position.1, now);
+                    let added = reward_adds.click(position.0, position.1, now);
+                    debug!("Left click at {position:?}; reward added from its card: {added}");
+                }
+                _ => {}
             }
-            _ => {}
         });
         if let Err(err) = result {
             warn!(
