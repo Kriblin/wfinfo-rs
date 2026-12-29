@@ -63,13 +63,16 @@ ordered-float = { version = "5.5", features = ["serde"] }
 palette = "0.7.7"
 rayon = "1.12"
 serde = { version = "1.0.230", features = ["derive"] }
-serde-aux = "4.7.0"
+# Without its date helpers, which would bring in chrono.
+serde-aux = { version = "4.7.0", default-features = false }
 serde_json = "1.0"
 toml = "1.2"
 xberg-tesseract = { version = "1.5", default-features = false }
 thiserror = "2.0"
 xcap = "0.11"
-chrono = "0.4"
+# The local time in the names of saved screenshots. env_logger already builds jiff; the
+# features add the system's time zone (on Windows from the bundled database).
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 log = "0.4"
 env_logger = "0.11"
 reqwest = { version = "0.13", features = ["blocking"] }
