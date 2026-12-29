@@ -61,8 +61,11 @@ use wayland_client::{
 use crate::{
     capture::monitors::XMonitor,
     ui::{
-        overlay::{OverlayScene, OverlaySink, OverlayUi, ShownRewards, compose_scene, draw_scene},
-        state::ScanStatus,
+        overlay::{
+            OverlayScene, OverlaySink, OverlayUi, REWARD_OVERLAY_TIMEOUT, ShownRewards,
+            compose_scene, draw_scene, scene_add_targets,
+        },
+        state::{RewardAdds, ScanStatus},
         theme,
     },
 };
@@ -85,6 +88,8 @@ enum Message {
     Rewards(ShownRewards),
     /// The scan status changed; it is read from the shared [`ScanStatus`].
     Status,
+    /// An add button of the reward cards changed; it is read from the shared [`RewardAdds`].
+    Adds,
 }
 
 /// Handle to the overlay thread. Dropping it closes the layer surface.
@@ -110,12 +115,13 @@ impl Drop for AliveGuard {
 }
 
 impl LayerOverlay {
-    /// Starts the thread that draws the overlays on layer surfaces.
+    /// Starts the thread that draws the overlays on layer surfaces. The add buttons of the
+    /// reward cards show `adds`, which is told where they are.
     ///
     /// # Errors
     /// Fails if there is no Wayland compositor, if it does not offer `zwlr_layer_shell_v1`, or
     /// if wgpu cannot draw transparent surfaces on it.
-    pub fn spawn(status: &ScanStatus) -> anyhow::Result<Self> {
+    pub fn spawn(status: &ScanStatus, adds: &RewardAdds) -> anyhow::Result<Self> {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() {
             bail!("WAYLAND_DISPLAY is not set");
         }
@@ -124,11 +130,12 @@ impl LayerOverlay {
         let alive = Arc::new(AtomicBool::new(true));
         let guard = AliveGuard(Arc::clone(&alive));
         let thread_status = status.clone();
+        let thread_adds = adds.clone();
         thread::Builder::new()
             .name("wfinfo-layer-overlay".to_string())
             .spawn(move || {
                 let _guard = guard;
-                let mut overlay = match OverlayThread::new(receiver, thread_status) {
+                let mut overlay = match OverlayThread::new(receiver, thread_status, thread_adds) {
                     Ok(overlay) => {
                         let _ = ready_sender.send(Ok(()));
                         overlay
@@ -153,6 +160,10 @@ impl LayerOverlay {
         let status_sender = sender.clone();
         status.on_change(move || {
             let _ = status_sender.send(Message::Status);
+        });
+        let adds_sender = sender.clone();
+        adds.on_change(move || {
+            let _ = adds_sender.send(Message::Adds);
         });
         Ok(Self {
             sender,
@@ -207,7 +218,11 @@ struct OverlayThread {
 }
 
 impl OverlayThread {
-    fn new(receiver: Channel<Message>, status: ScanStatus) -> anyhow::Result<Self> {
+    fn new(
+        receiver: Channel<Message>,
+        status: ScanStatus,
+        adds: RewardAdds,
+    ) -> anyhow::Result<Self> {
         // Declared first, so on every error path it is dropped after the wgpu objects below.
         let connection =
             Connection::connect_to_env().context("cannot connect to the Wayland compositor")?;
@@ -259,6 +274,7 @@ impl OverlayThread {
             ui: OverlayUi::default(),
             rewards: None,
             status,
+            adds,
             scene: OverlayScene::default(),
             lost_surfaces: 0,
             redraw: None,
@@ -293,6 +309,9 @@ struct OverlayState {
     ui: OverlayUi,
     rewards: Option<ShownRewards>,
     status: ScanStatus,
+    /// What the add buttons of the reward cards show. It is told where they are, as the surface
+    /// takes no clicks.
+    adds: RewardAdds,
     /// The scene drawn last.
     scene: OverlayScene,
     /// Surfaces lost in a row; see [`MAX_LOST_SURFACES`].
@@ -319,6 +338,19 @@ struct OverlaySurface {
     /// The game's monitor, if the surface is on its output; `None` if the compositor chose the
     /// output.
     monitor: Option<XMonitor>,
+}
+
+impl OverlaySurface {
+    /// The size drawn on, in points, once the surface is configured.
+    fn screen(&self) -> Option<egui::Vec2> {
+        let config = self.config.as_ref()?;
+        self.size?;
+        let pixels_per_point = self.buffer_scale as f32;
+        Some(egui::vec2(
+            config.width as f32 / pixels_per_point,
+            config.height as f32 / pixels_per_point,
+        ))
+    }
 }
 
 /// What happened to one frame.
@@ -370,6 +402,7 @@ impl OverlayState {
             if self.surface.take().is_some() {
                 debug!("Overlay surface closed: nothing to show");
             }
+            self.adds.hide_buttons();
             return;
         }
         // On the game's output if the compositor has it, wherever the compositor likes otherwise.
@@ -395,11 +428,21 @@ impl OverlayState {
             // Drawn once the compositor configures it.
             return;
         };
+        if let Some(screen) = surface.screen() {
+            let targets = scene_add_targets(&self.scene, screen, surface.monitor.as_ref());
+            match self.scene.rewards_at.filter(|_| !targets.is_empty()) {
+                Some(scan) => self
+                    .adds
+                    .show_buttons(scan, scan + REWARD_OVERLAY_TIMEOUT, targets),
+                None => self.adds.hide_buttons(),
+            }
+        }
         let outcome = draw_frame(
             surface,
             &mut self.gpu,
             &self.egui,
             &self.scene,
+            &self.adds,
             self.started.elapsed(),
         );
         if !matches!(outcome, FrameOutcome::Lost) {
@@ -440,7 +483,7 @@ impl OverlayState {
                     self.rewards = Some(rewards);
                 }
             }
-            Message::Status => {}
+            Message::Status | Message::Adds => {}
         }
     }
 
@@ -548,22 +591,19 @@ fn physical_size(width: u32, height: u32, scale: u32, max: u32) -> (u32, u32) {
     )
 }
 
-/// Draws one frame of `scene` on `surface`.
+/// Draws one frame of `scene` on `surface`. The add buttons of the reward cards show `adds`.
 fn draw_frame(
     surface: &OverlaySurface,
     gpu: &mut Gpu,
     egui: &egui::Context,
     scene: &OverlayScene,
+    adds: &RewardAdds,
     time: Duration,
 ) -> FrameOutcome {
-    let (Some(config), Some(_)) = (&surface.config, surface.size) else {
+    let (Some(config), Some(screen)) = (&surface.config, surface.screen()) else {
         return FrameOutcome::Skipped;
     };
     let pixels_per_point = surface.buffer_scale as f32;
-    let screen = egui::vec2(
-        config.width as f32 / pixels_per_point,
-        config.height as f32 / pixels_per_point,
-    );
     let mut input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
         time: Some(time.as_secs_f64()),
@@ -577,7 +617,7 @@ fn draw_frame(
         .native_pixels_per_point = Some(pixels_per_point);
 
     let output = egui.run_ui(input, |ui| {
-        draw_scene(ui, scene, screen, surface.monitor.as_ref());
+        draw_scene(ui, scene, screen, surface.monitor.as_ref(), Some(adds));
     });
     let next = output
         .viewport_output

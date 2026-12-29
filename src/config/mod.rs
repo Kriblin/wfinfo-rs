@@ -103,6 +103,15 @@ pub struct Config {
     /// inventory (WFinfo's "Auto Add")
     #[serde(default)]
     pub auto_add: bool,
+
+    /// Whether the reward cards over the game have a button that adds the reward to the
+    /// inventory. It is hidden while `auto_add` is on.
+    #[serde(default = "default_overlay_add_button")]
+    pub overlay_add_button: bool,
+}
+
+fn default_overlay_add_button() -> bool {
+    true
 }
 
 /// A warframe.market platform. Serialized as the value of the API's `Platform` header.
@@ -175,6 +184,7 @@ impl Default for Config {
             market_platform: MarketPlatform::Pc,
             market_crossplay: false,
             auto_add: false,
+            overlay_add_button: default_overlay_add_button(),
         }
     }
 }
@@ -378,6 +388,25 @@ mod tests {
         };
         let loaded: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
         assert!(loaded.auto_add);
+    }
+
+    #[test]
+    fn overlay_add_button_defaults_to_on_and_round_trips() {
+        let old = toml::to_string(&without_log_file())
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("overlay_add_button"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let config: Config = toml::from_str(&old).expect("old config should load");
+        assert!(config.overlay_add_button);
+
+        let config = Config {
+            overlay_add_button: false,
+            ..without_log_file()
+        };
+        let loaded: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert!(!loaded.overlay_add_button);
     }
 
     #[test]

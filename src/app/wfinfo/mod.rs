@@ -54,8 +54,8 @@ use crate::{
         overlay::{Reward, RewardPlacement, RewardScan, ShownRewards, refresh_ownership},
         snapit::SnapCapture,
         state::{
-            InventoryState, ScanKind, ScanOutcome, ScanStatus, Shared, WindowCaptureState,
-            WindowTitleState,
+            InventoryState, RewardAdds, ScanKind, ScanOutcome, ScanStatus, Shared,
+            WindowCaptureState, WindowTitleState,
         },
     },
 };
@@ -128,7 +128,11 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     let (reward_sender, reward_receiver) = mpsc::channel::<RewardScan>();
     let scan_status = ScanStatus::new();
     let screen_state = RewardScreenState::default();
-    let auto_add = AutoAddState::new(config.auto_add, click_watcher);
+    let reward_adds = RewardAdds::new(inventory.clone());
+    let watcher_adds = reward_adds.clone();
+    let auto_add = AutoAddState::new(config.auto_add, move |auto_add| {
+        click_watcher(auto_add, watcher_adds.clone());
+    });
 
     let log_watcher = spawn_log_watcher(
         LogWatchSettings {
@@ -148,7 +152,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     let window_title_state = WindowTitleState::new(config.window_name.clone());
 
     // Started before the event loop: the UI backend depends on whether it works.
-    let overlay_sink = layer_overlay_sink(&scan_status);
+    let overlay_sink = layer_overlay_sink(&scan_status, &reward_adds);
 
     let options = eframe::NativeOptions {
         // Overlays are transparent. egui-wgpu only gives a window a surface with alpha when the
@@ -170,6 +174,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
             crate::ui::theme::install(&cc.egui_ctx);
             scan_status.attach(cc.egui_ctx.clone());
             auto_add.attach(cc.egui_ctx.clone());
+            reward_adds.attach(cc.egui_ctx.clone());
             let scan_status_thread = scan_status.clone();
             let scan_config = Shared::new(config_clone.clone());
             let worker = ScanWorker {
@@ -257,7 +262,8 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 auto_add,
                 config_path,
             )
-            .with_snapit_receiver(snapit_receiver);
+            .with_snapit_receiver(snapit_receiver)
+            .with_reward_adds(reward_adds);
             app.set_settings_events(settings_sender);
             let app = match overlay_sink {
                 Some(sink) => app.with_overlay_sink(sink),
@@ -320,13 +326,16 @@ fn overlay_backend(value: Option<&str>) -> OverlayBackend {
     unix,
     not(any(target_os = "macos", target_os = "ios", target_os = "android"))
 ))]
-fn layer_overlay_sink(status: &ScanStatus) -> Option<Arc<dyn crate::ui::overlay::OverlaySink>> {
+fn layer_overlay_sink(
+    status: &ScanStatus,
+    adds: &RewardAdds,
+) -> Option<Arc<dyn crate::ui::overlay::OverlaySink>> {
     let backend = overlay_backend(std::env::var("WFINFO_RS_OVERLAY").ok().as_deref());
     if backend == OverlayBackend::X11 {
         info!("Overlays: X11 windows (WFINFO_RS_OVERLAY=x11)");
         return None;
     }
-    match crate::ui::layer_overlay::LayerOverlay::spawn(status) {
+    match crate::ui::layer_overlay::LayerOverlay::spawn(status, adds) {
         Ok(overlay) => Some(Arc::new(overlay)),
         Err(error) => {
             if backend == OverlayBackend::LayerShell {
@@ -344,7 +353,10 @@ fn layer_overlay_sink(status: &ScanStatus) -> Option<Arc<dyn crate::ui::overlay:
     unix,
     not(any(target_os = "macos", target_os = "ios", target_os = "android"))
 )))]
-fn layer_overlay_sink(_status: &ScanStatus) -> Option<Arc<dyn crate::ui::overlay::OverlaySink>> {
+fn layer_overlay_sink(
+    _status: &ScanStatus,
+    _adds: &RewardAdds,
+) -> Option<Arc<dyn crate::ui::overlay::OverlaySink>> {
     None
 }
 

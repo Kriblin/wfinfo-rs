@@ -91,6 +91,7 @@ pub struct SettingsState {
     pub market_platform: MarketPlatform,
     pub market_crossplay: bool,
     pub auto_add: bool,
+    pub overlay_add_button: bool,
 }
 
 impl SettingsState {
@@ -123,6 +124,7 @@ impl SettingsState {
             market_platform: config.market_platform,
             market_crossplay: config.market_crossplay,
             auto_add: config.auto_add,
+            overlay_add_button: config.overlay_add_button,
         }
     }
 
@@ -143,6 +145,7 @@ impl SettingsState {
             market_platform: self.market_platform,
             market_crossplay: self.market_crossplay,
             auto_add: self.auto_add,
+            overlay_add_button: self.overlay_add_button,
         }
     }
 
@@ -415,6 +418,13 @@ impl SettingsApp {
                      picked can be added to your inventory. Opens by itself when the game log is \
                      set.",
                     |ui| widgets::toggle(ui, &mut state.auto_add, "Queue relic rewards"),
+                );
+                field(
+                    ui,
+                    "Add from the overlay",
+                    "Show a + on each reward card over the game that adds the reward to your \
+                     inventory. Only prime parts have it. Hidden while auto add is on.",
+                    |ui| widgets::toggle(ui, &mut state.overlay_add_button, "Show the + button"),
                 );
             }
             Section::Capture => {
@@ -1089,6 +1099,7 @@ mod tests {
             market_platform: MarketPlatform::Pc,
             market_crossplay: false,
             auto_add: true,
+            overlay_add_button: false,
         };
 
         let state = SettingsState::from_config(&config);
@@ -1106,6 +1117,7 @@ mod tests {
         assert_eq!(rebuilt.log_timestamps, config.log_timestamps);
         assert_eq!(rebuilt.capture_mode, config.capture_mode);
         assert_eq!(rebuilt.auto_add, config.auto_add);
+        assert_eq!(rebuilt.overlay_add_button, config.overlay_add_button);
     }
 
     #[test]
@@ -1139,6 +1151,7 @@ mod tests {
             market_platform: MarketPlatform::Pc,
             market_crossplay: false,
             auto_add: false,
+            overlay_add_button: true,
         };
         let state = SettingsState::from_config(&config);
         let dir = unique_temp_dir();
