@@ -1,0 +1,6 @@
+[advisories]
+ignore = [
+    # paste (unmaintained): only in Cargo.lock, never built. image's `rayon` feature names
+    # `ravif?/threading`, which locks rav1e and its dependency paste though `avif` is off.
+    "RUSTSEC-2024-0436",
+]
