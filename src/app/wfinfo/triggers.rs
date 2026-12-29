@@ -2,7 +2,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -233,58 +233,142 @@ pub(super) fn click_watcher(auto_add: AutoAddState) {
     });
 }
 
-/// Registers the global hotkeys and sends the trigger bound to each one when it is pressed.
+/// The global hotkeys and the trigger each one sends when it is pressed.
 ///
-/// Call this on the thread that runs the UI event loop, and keep the returned manager alive
-/// while the loop runs: dropping it unregisters the hotkeys. On Windows a press arrives as a
-/// message to a hidden window of the thread that created the manager, so that thread must
-/// handle its messages, which the UI event loop does (macOS also needs the main thread).
-/// Returns `None` if no hotkey could be registered.
-#[must_use = "dropping the manager unregisters the hotkeys"]
-pub(super) fn hotkey_watcher(
-    hotkeys: Vec<(HotKey, CaptureTrigger)>,
-    event_sender: mpsc::Sender<CaptureTrigger>,
-) -> Option<GlobalHotKeyManager> {
-    debug!("Watching hotkeys: {hotkeys:?}");
-    let manager = match GlobalHotKeyManager::new() {
-        Ok(manager) => manager,
-        Err(err) => {
-            error!("Failed to create hotkey manager: {err}");
-            return None;
-        }
-    };
+/// Create and keep this on the thread that runs the UI event loop: dropping it unregisters the
+/// hotkeys. On Windows a press arrives as a message to a hidden window of the thread that
+/// created the manager, so that thread must handle its messages, which the UI event loop does
+/// (macOS also needs the main thread).
+pub(super) struct Hotkeys {
+    /// `None` if the system offers no global hotkeys.
+    manager: Option<GlobalHotKeyManager>,
+    /// The registered hotkeys.
+    bound: Vec<(CaptureTrigger, HotKey)>,
+    /// The id of each registered hotkey and its trigger, read by the listener thread.
+    routes: Arc<Mutex<Vec<(u32, CaptureTrigger)>>>,
+}
 
-    // A hotkey that cannot be registered (e.g. taken by another program) does not stop the
-    // others from working.
-    let registered: Vec<(u32, CaptureTrigger)> = hotkeys
-        .into_iter()
-        .filter_map(|(hotkey, trigger)| match manager.register(hotkey) {
-            Ok(()) => Some((hotkey.id(), trigger)),
-            Err(err) => {
-                error!("Failed to register hotkey {hotkey:?}: {err}");
-                None
+impl Hotkeys {
+    /// Starts listening. No hotkey is registered until [`Self::rebind`].
+    pub(super) fn start(event_sender: mpsc::Sender<CaptureTrigger>) -> Self {
+        let manager = GlobalHotKeyManager::new()
+            .inspect_err(|err| error!("Failed to create hotkey manager: {err}"))
+            .ok();
+        let routes: Arc<Mutex<Vec<(u32, CaptureTrigger)>>> = Arc::default();
+
+        let listener_routes = Arc::clone(&routes);
+        thread::spawn(move || {
+            while let Ok(event) = GlobalHotKeyEvent::receiver().recv() {
+                debug!("Hotkey event: {event:?}");
+                if event.state != HotKeyState::Pressed {
+                    continue;
+                }
+                let trigger = listener_routes.lock().ok().and_then(|routes| {
+                    routes
+                        .iter()
+                        .find(|(id, _)| *id == event.id)
+                        .map(|(_, trigger)| *trigger)
+                });
+                let Some(trigger) = trigger else {
+                    continue;
+                };
+                if let Err(err) = event_sender.send(trigger) {
+                    error!("Failed to send event: {err}");
+                }
             }
-        })
-        .collect();
-    if registered.is_empty() {
-        return None;
+        });
+
+        Self {
+            manager,
+            bound: Vec::new(),
+            routes,
+        }
     }
 
-    thread::spawn(move || {
-        while let Ok(event) = GlobalHotKeyEvent::receiver().recv() {
-            debug!("Hotkey event: {event:?}");
-            if event.state != HotKeyState::Pressed {
-                continue;
-            }
-            let Some(&(_, trigger)) = registered.iter().find(|(id, _)| *id == event.id) else {
-                continue;
-            };
-            if let Err(err) = event_sender.send(trigger) {
-                error!("Failed to send event: {err}");
+    /// Makes each trigger in `wanted` start from its hotkey, in place of the one it had.
+    ///
+    /// All of them change or none: if a hotkey cannot be registered (e.g. another program has
+    /// it), the previous ones are registered again and the trigger that failed is returned
+    /// with the reason.
+    pub(super) fn rebind(
+        &mut self,
+        wanted: &[(CaptureTrigger, HotKey)],
+    ) -> Result<(), (CaptureTrigger, String)> {
+        let Some(manager) = &self.manager else {
+            let trigger = wanted.first().map_or(CaptureTrigger::Manual, |(t, _)| *t);
+            return Err((trigger, "global hotkeys are not available".to_string()));
+        };
+        let result = rebind_hotkeys(
+            &mut self.bound,
+            wanted,
+            |hotkey| manager.register(hotkey),
+            |hotkey| manager.unregister(hotkey),
+        );
+        if let Ok(mut routes) = self.routes.lock() {
+            *routes = self
+                .bound
+                .iter()
+                .map(|(trigger, hotkey)| (hotkey.id(), *trigger))
+                .collect();
+        }
+        debug!("Hotkeys: {:?}", self.bound);
+        result
+    }
+}
+
+/// Changes `bound` to hold the hotkeys in `wanted`, using `register` and `unregister` on the
+/// system. See [`Hotkeys::rebind`].
+fn rebind_hotkeys<E: std::fmt::Display>(
+    bound: &mut Vec<(CaptureTrigger, HotKey)>,
+    wanted: &[(CaptureTrigger, HotKey)],
+    mut register: impl FnMut(HotKey) -> Result<(), E>,
+    mut unregister: impl FnMut(HotKey) -> Result<(), E>,
+) -> Result<(), (CaptureTrigger, String)> {
+    let changed: Vec<(CaptureTrigger, HotKey)> = wanted
+        .iter()
+        .filter(|(trigger, hotkey)| {
+            !bound.iter().any(|(bound_trigger, bound_hotkey)| {
+                bound_trigger == trigger && bound_hotkey.id() == hotkey.id()
+            })
+        })
+        .copied()
+        .collect();
+
+    // Release every old hotkey first, so two triggers can swap theirs.
+    let mut released = Vec::new();
+    bound.retain(|(trigger, hotkey)| {
+        if !changed.iter().any(|(changed, _)| changed == trigger) {
+            return true;
+        }
+        if let Err(err) = unregister(*hotkey) {
+            warn!("Failed to release hotkey {hotkey:?}: {err}");
+        }
+        released.push((*trigger, *hotkey));
+        false
+    });
+
+    let mut registered = Vec::new();
+    for (trigger, hotkey) in &changed {
+        match register(*hotkey) {
+            Ok(()) => registered.push((*trigger, *hotkey)),
+            Err(err) => {
+                for (_, new_hotkey) in &registered {
+                    if let Err(err) = unregister(*new_hotkey) {
+                        warn!("Failed to release hotkey {new_hotkey:?}: {err}");
+                    }
+                }
+                for (old_trigger, old_hotkey) in released {
+                    match register(old_hotkey) {
+                        Ok(()) => bound.push((old_trigger, old_hotkey)),
+                        Err(err) => error!("Failed to restore hotkey {old_hotkey:?}: {err}"),
+                    }
+                }
+                return Err((*trigger, err.to_string()));
             }
         }
-    });
-    Some(manager)
+    }
+    bound.extend(registered);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -420,5 +504,162 @@ mod tests {
         ));
         assert!(!tracker.on_line(COUNTDOWN_DONE, now));
         assert!(tracker.open_since.is_none());
+    }
+
+    use std::{cell::RefCell, collections::HashSet};
+
+    use global_hotkey::hotkey::Code;
+
+    /// A system where some hotkeys belong to other programs.
+    #[derive(Default)]
+    struct FakeSystem {
+        ours: RefCell<HashSet<u32>>,
+        taken: HashSet<u32>,
+    }
+
+    impl FakeSystem {
+        fn rebind(
+            &self,
+            bound: &mut Vec<(CaptureTrigger, HotKey)>,
+            wanted: &[(CaptureTrigger, HotKey)],
+        ) -> Result<(), (CaptureTrigger, String)> {
+            rebind_hotkeys(
+                bound,
+                wanted,
+                |hotkey| {
+                    if self.taken.contains(&hotkey.id())
+                        || !self.ours.borrow_mut().insert(hotkey.id())
+                    {
+                        Err("already registered")
+                    } else {
+                        Ok(())
+                    }
+                },
+                |hotkey| {
+                    if self.ours.borrow_mut().remove(&hotkey.id()) {
+                        Ok(())
+                    } else {
+                        Err("not registered")
+                    }
+                },
+            )
+        }
+
+        fn registered(&self) -> HashSet<u32> {
+            self.ours.borrow().clone()
+        }
+    }
+
+    fn key(code: Code) -> HotKey {
+        HotKey::new(None, code)
+    }
+
+    #[test]
+    fn rebind_registers_new_and_releases_old() {
+        let system = FakeSystem::default();
+        let mut bound = Vec::new();
+        let (f12, snap) = (key(Code::F12), key(Code::F11));
+        system
+            .rebind(
+                &mut bound,
+                &[
+                    (CaptureTrigger::Manual, f12),
+                    (CaptureTrigger::SnapIt, snap),
+                ],
+            )
+            .unwrap();
+
+        let f10 = key(Code::F10);
+        system
+            .rebind(&mut bound, &[(CaptureTrigger::Manual, f10)])
+            .unwrap();
+
+        assert_eq!(system.registered(), HashSet::from([f10.id(), snap.id()]));
+        assert!(bound.contains(&(CaptureTrigger::Manual, f10)));
+        assert!(bound.contains(&(CaptureTrigger::SnapIt, snap)));
+        assert_eq!(bound.len(), 2);
+    }
+
+    #[test]
+    fn rebind_swaps_two_hotkeys() {
+        let system = FakeSystem::default();
+        let mut bound = Vec::new();
+        let (first, second) = (key(Code::F12), key(Code::F11));
+        system
+            .rebind(
+                &mut bound,
+                &[
+                    (CaptureTrigger::Manual, first),
+                    (CaptureTrigger::SnapIt, second),
+                ],
+            )
+            .unwrap();
+
+        system
+            .rebind(
+                &mut bound,
+                &[
+                    (CaptureTrigger::Manual, second),
+                    (CaptureTrigger::SnapIt, first),
+                ],
+            )
+            .unwrap();
+
+        assert!(bound.contains(&(CaptureTrigger::Manual, second)));
+        assert!(bound.contains(&(CaptureTrigger::SnapIt, first)));
+        assert_eq!(system.registered().len(), 2);
+    }
+
+    #[test]
+    fn failed_rebind_restores_the_old_hotkeys() {
+        let taken = key(Code::F9);
+        let system = FakeSystem {
+            taken: HashSet::from([taken.id()]),
+            ..FakeSystem::default()
+        };
+        let mut bound = Vec::new();
+        let (scan, snap) = (key(Code::F12), key(Code::F11));
+        system
+            .rebind(
+                &mut bound,
+                &[
+                    (CaptureTrigger::Manual, scan),
+                    (CaptureTrigger::SnapIt, snap),
+                ],
+            )
+            .unwrap();
+
+        // The first new hotkey is free, the second is not: neither changes.
+        let result = system.rebind(
+            &mut bound,
+            &[
+                (CaptureTrigger::Manual, key(Code::F10)),
+                (CaptureTrigger::SnapIt, taken),
+            ],
+        );
+
+        assert_eq!(
+            result,
+            Err((CaptureTrigger::SnapIt, "already registered".to_string()))
+        );
+        assert_eq!(system.registered(), HashSet::from([scan.id(), snap.id()]));
+        assert!(bound.contains(&(CaptureTrigger::Manual, scan)));
+        assert!(bound.contains(&(CaptureTrigger::SnapIt, snap)));
+    }
+
+    #[test]
+    fn unchanged_hotkey_is_not_touched() {
+        let system = FakeSystem::default();
+        let mut bound = Vec::new();
+        let scan = key(Code::F12);
+        system
+            .rebind(&mut bound, &[(CaptureTrigger::Manual, scan)])
+            .unwrap();
+
+        // Registering it a second time would fail in the fake system.
+        system
+            .rebind(&mut bound, &[(CaptureTrigger::Manual, scan)])
+            .unwrap();
+        assert_eq!(bound, [(CaptureTrigger::Manual, scan)]);
     }
 }

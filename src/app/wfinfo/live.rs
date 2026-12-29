@@ -3,7 +3,10 @@
 use std::sync::mpsc;
 
 use eframe::egui;
+use global_hotkey::hotkey::HotKey;
 use log::{info, warn};
+
+use super::triggers::{CaptureTrigger, Hotkeys};
 
 use crate::{
     config::{Args, Config},
@@ -48,40 +51,20 @@ impl ApplyReport {
 /// The parts of the running app that follow the settings.
 pub(super) struct LiveSettings {
     /// The command line, whose values stay in effect over saved ones.
-    args: Args,
+    pub(super) args: Args,
     /// The settings as last saved, without the command line.
-    saved: Config,
-    /// The settings in effect.
-    current: Config,
-    events: mpsc::Receiver<SettingsEvent>,
+    pub(super) saved: Config,
+    /// The settings in effect: `saved` with the command line applied.
+    pub(super) current: Config,
+    pub(super) events: mpsc::Receiver<SettingsEvent>,
     /// Read by the scan thread for each scan.
-    scan_config: Shared<Config>,
-    window_title: WindowTitleState,
-    auto_add: AutoAddState,
+    pub(super) scan_config: Shared<Config>,
+    pub(super) window_title: WindowTitleState,
+    pub(super) auto_add: AutoAddState,
+    pub(super) hotkeys: Hotkeys,
 }
 
 impl LiveSettings {
-    /// `saved` is the config file as loaded, `current` the same with the command line applied.
-    pub(super) fn new(
-        args: Args,
-        saved: Config,
-        current: Config,
-        events: mpsc::Receiver<SettingsEvent>,
-        scan_config: Shared<Config>,
-        window_title: WindowTitleState,
-        auto_add: AutoAddState,
-    ) -> Self {
-        Self {
-            args,
-            saved,
-            current,
-            events,
-            scan_config,
-            window_title,
-            auto_add,
-        }
-    }
-
     /// Applies what the settings window sent since the last call.
     fn pump(&mut self, main: &mut MainApp) {
         while let Ok(event) = self.events.try_recv() {
@@ -116,6 +99,15 @@ impl LiveSettings {
         }
         info!("Applying the saved settings");
 
+        if (&wanted.hotkey, &wanted.snapit_hotkey)
+            != (&self.current.hotkey, &self.current.snapit_hotkey)
+            && let Err(problem) = self.rebind_hotkeys(&wanted)
+        {
+            report.problems.push(problem);
+            wanted.hotkey.clone_from(&self.current.hotkey);
+            wanted.snapit_hotkey.clone_from(&self.current.snapit_hotkey);
+        }
+
         if wanted.window_name != self.current.window_name {
             self.window_title.set(wanted.window_name.clone());
         }
@@ -127,6 +119,31 @@ impl LiveSettings {
         main.apply_config(&wanted);
         self.current = wanted;
         report
+    }
+}
+
+impl LiveSettings {
+    /// Registers the hotkeys of `wanted`. On failure the previous ones stay.
+    fn rebind_hotkeys(&mut self, wanted: &Config) -> Result<(), String> {
+        let parse = |hotkey: &str| {
+            hotkey
+                .parse::<HotKey>()
+                .map_err(|err| format!("the hotkey {hotkey} is not valid ({err})"))
+        };
+        let bindings = [
+            (CaptureTrigger::Manual, parse(&wanted.hotkey)?),
+            (CaptureTrigger::SnapIt, parse(&wanted.snapit_hotkey)?),
+        ];
+        self.hotkeys.rebind(&bindings).map_err(|(trigger, err)| {
+            let hotkey = if trigger == CaptureTrigger::SnapIt {
+                &wanted.snapit_hotkey
+            } else {
+                &wanted.hotkey
+            };
+            format!(
+                "the hotkey {hotkey} could not be registered ({err}), the previous hotkeys stay"
+            )
+        })
     }
 }
 

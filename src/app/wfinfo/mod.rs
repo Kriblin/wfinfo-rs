@@ -12,7 +12,7 @@ mod triggers;
 
 use detection::{Detection, run_detection};
 use live::{LiveSettings, WfinfoApp};
-use triggers::{CaptureTrigger, RewardScreenState, click_watcher, hotkey_watcher, log_watcher};
+use triggers::{CaptureTrigger, Hotkeys, RewardScreenState, click_watcher, log_watcher};
 
 /// Extra captures when an automatic capture finds no rewards while the screen is still open.
 const MAX_RETRIES: u32 = 3;
@@ -57,6 +57,7 @@ use crate::{
     },
 };
 use env_logger::{Builder, Env};
+use global_hotkey::hotkey::HotKey;
 use log::{debug, error, info, warn};
 
 /// Runs the main app with the parsed command-line arguments.
@@ -162,15 +163,8 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
         warn!("No game log file path specified, automatic detection disabled");
     }
 
-    // Created here, on the thread that runs the event loop below, which delivers the presses
-    // on Windows. Kept until the loop ends.
-    let _hotkeys = hotkey_watcher(
-        vec![
-            (config.hotkey.parse()?, CaptureTrigger::Manual),
-            (config.snapit_hotkey.parse()?, CaptureTrigger::SnapIt),
-        ],
-        event_sender,
-    );
+    let scan_hotkey: HotKey = config.hotkey.parse()?;
+    let snapit_hotkey: HotKey = config.snapit_hotkey.parse()?;
     let (snapit_sender, snapit_receiver) = mpsc::channel::<SnapCapture>();
 
     let window_title_state = WindowTitleState::new(config.window_name.clone());
@@ -245,16 +239,30 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 }
             });
 
+            // Created here, on the thread that runs the event loop, which delivers the presses
+            // on Windows. A hotkey that cannot be registered (e.g. taken by another program)
+            // does not stop the other from working.
+            let mut hotkeys = Hotkeys::start(event_sender);
+            for binding in [
+                (CaptureTrigger::Manual, scan_hotkey),
+                (CaptureTrigger::SnapIt, snapit_hotkey),
+            ] {
+                if let Err((_, err)) = hotkeys.rebind(&[binding]) {
+                    error!("Failed to register hotkey {:?}: {err}", binding.1);
+                }
+            }
+
             let (settings_sender, settings_receiver) = mpsc::channel();
-            let live = LiveSettings::new(
+            let live = LiveSettings {
                 args,
-                saved_config,
-                config_clone.clone(),
-                settings_receiver,
+                saved: saved_config,
+                current: config_clone.clone(),
+                events: settings_receiver,
                 scan_config,
-                window_title_ui.clone(),
-                auto_add.clone(),
-            );
+                window_title: window_title_ui.clone(),
+                auto_add: auto_add.clone(),
+                hotkeys,
+            };
             let app = MainApp::new(
                 reward_receiver,
                 scan_status_ui,

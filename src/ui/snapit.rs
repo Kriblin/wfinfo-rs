@@ -53,6 +53,11 @@ impl SnapItApp {
         self
     }
 
+    /// Shows `hotkey` as the Snap-it key from now on.
+    pub fn set_hotkey(&mut self, hotkey: String) {
+        self.hotkey = hotkey;
+    }
+
     /// Shows a new result in screen order, so it can be checked tile by tile against the game.
     /// Parts whose count differs from the inventory are selected for "Apply to inventory".
     pub fn set_capture(&mut self, capture: SnapCapture) {

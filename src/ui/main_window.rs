@@ -320,6 +320,13 @@ impl MainApp {
                     .set_found("Primary Monitor".to_string()),
             }
         }
+        if self.snapit_hotkey != config.snapit_hotkey {
+            self.snapit_hotkey.clone_from(&config.snapit_hotkey);
+            if let Ok(mut snapit) = self.snapit_app.lock() {
+                snapit.set_hotkey(config.snapit_hotkey.clone());
+            }
+        }
+        self.scan_hotkey.clone_from(&config.hotkey);
         let title = self.window_title_state.get();
         if title != self.window_title_input.trim() {
             if self.capture_mode == CaptureMode::Window {
