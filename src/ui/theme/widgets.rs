@@ -5,7 +5,13 @@ use eframe::egui::{
     Ui, Vec2, text::LayoutJob,
 };
 
-use super::{body, display, mono, palette::*};
+use super::{
+    body, display, mono,
+    palette::{
+        BG, GOLD, HAIRLINE, HAIRLINE_STRONG, MUTED, ON_GOLD, OVERLAY_FILL, RAISED, RAISED_HOVER,
+        RED, TEXT, Tone,
+    },
+};
 use crate::ui::state::{ScanStage, StatusView};
 
 /// Size of the cut corners of cards and pills.
