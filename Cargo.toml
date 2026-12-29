@@ -52,7 +52,11 @@ dev-tools = []
 [dependencies]
 anyhow = "1.0"
 clap = { version = "4.6.10", features = ["derive"] }
-eframe = "0.38.0"
+# Without `accesskit` (screen readers, which brings in zbus 5 and the unmaintained zvariant) and
+# without `winit/default` (see winit below).
+eframe = { version = "0.38.0", default-features = false, features = [
+    "clipboard", "default_fonts", "links", "system_fonts", "wayland", "wgpu", "x11",
+] }
 global-hotkey = "0.11.0"
 # Only PNG (captures, test images) and JPEG (tools) are read; the other codecs, including an AV1
 # encoder, are not built.
@@ -80,8 +84,13 @@ dirs = "7.0"
 
 # The systems with X11 and Wayland; the code calls this condition `free_unix` (see build.rs).
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
-# Already used by eframe; named here only to select its X11 backend (see `app::wfinfo`).
-winit = { version = "0.30.13", default-features = false, features = ["x11"] }
+# Already used by eframe; named here to select its X11 backend (see `app::wfinfo`) and the
+# Wayland parts of winit's defaults that eframe no longer turns on: libwayland loaded at run
+# time, and client-side decorations without a title text (the titled variant needs the
+# unmaintained ttf-parser).
+winit = { version = "0.30.13", default-features = false, features = [
+    "x11", "wayland-dlopen", "wayland-csd-adwaita-notitle",
+] }
 # Overlays on a Wayland layer surface (`ui::layer_overlay`). eframe already builds these crates;
 # the overlay uses them directly because winit cannot make layer surfaces.
 smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop"] }
