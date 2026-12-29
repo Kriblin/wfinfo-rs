@@ -43,7 +43,8 @@ impl LastCaptureState {
 #[derive(Clone, Debug)]
 pub struct InventoryState {
     inventory: Arc<Mutex<Inventory>>,
-    path: Option<Arc<PathBuf>>,
+    /// The file changes are saved to. `None` if the inventory is not saved.
+    path: Arc<Mutex<Option<PathBuf>>>,
     revision: Arc<AtomicU64>,
     last_error: Arc<Mutex<Option<String>>>,
 }
@@ -51,7 +52,7 @@ pub struct InventoryState {
 impl InventoryState {
     /// Inventory backed by the file at `path`.
     pub fn new(inventory: Inventory, path: PathBuf) -> Self {
-        Self::build(inventory, Some(Arc::new(path)))
+        Self::build(inventory, Some(path))
     }
 
     /// Inventory that is never written to disk.
@@ -59,10 +60,10 @@ impl InventoryState {
         Self::build(inventory, None)
     }
 
-    fn build(inventory: Inventory, path: Option<Arc<PathBuf>>) -> Self {
+    fn build(inventory: Inventory, path: Option<PathBuf>) -> Self {
         Self {
             inventory: Arc::new(Mutex::new(inventory)),
-            path,
+            path: Arc::new(Mutex::new(path)),
             revision: Arc::new(AtomicU64::new(0)),
             last_error: Arc::new(Mutex::new(None)),
         }
@@ -89,8 +90,8 @@ impl InventoryState {
         }
         self.revision.fetch_add(1, Ordering::SeqCst);
 
-        if let Some(path) = &self.path {
-            let save_result = guard.save(path);
+        if let Some(path) = self.path() {
+            let save_result = guard.save(&path);
             drop(guard);
             let message = save_result.err().map(|err| {
                 error!("Failed to save inventory: {err:#}");
@@ -107,8 +108,22 @@ impl InventoryState {
         self.revision.load(Ordering::SeqCst)
     }
 
-    pub fn path(&self) -> Option<&PathBuf> {
-        self.path.as_deref()
+    pub fn path(&self) -> Option<PathBuf> {
+        self.path
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Shows `inventory`, loaded from `path`, from now on and saves changes there.
+    pub fn replace(&self, inventory: Inventory, path: PathBuf) {
+        *self
+            .inventory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = inventory;
+        *self.path.lock().unwrap_or_else(PoisonError::into_inner) = Some(path);
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.clear_error();
     }
 
     /// Shows an error in the UI, e.g. when the inventory file could not be loaded.
@@ -828,5 +843,44 @@ mod tests {
 
         state.set_not_found("Warframe Test".to_string());
         assert_eq!(state.status_label(), "No Window 'Warframe Test' found");
+    }
+
+    #[test]
+    fn replaced_inventory_is_shown_and_saved_to_its_file() {
+        let state = InventoryState::in_memory(Inventory::default());
+        let clone = state.clone();
+        state.set_error("Failed to load inventory".to_string());
+        let revision = state.revision();
+        let path = std::env::temp_dir().join(format!(
+            "wfinfo-rs-state-test-{}-inventory.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let mut other = Inventory::default();
+        other.set_mastered("Titania Prime", true);
+
+        state.replace(other.clone(), path.clone());
+
+        assert_eq!(clone.read(Inventory::clone), other);
+        assert_eq!(clone.path(), Some(path.clone()));
+        assert!(clone.revision() > revision);
+        assert_eq!(clone.last_error(), None);
+
+        clone.update(|inventory| inventory.set_mastered("Titania Prime", false));
+        assert!(path.exists(), "the change was not saved to the new file");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn shared_value_is_replaced_for_all_clones() {
+        let shared = Shared::new(1);
+        let clone = shared.clone();
+        let held = clone.get();
+
+        shared.set(2);
+
+        assert_eq!(*clone.get(), 2);
+        // A holder keeps the value it took.
+        assert_eq!(*held, 1);
     }
 }

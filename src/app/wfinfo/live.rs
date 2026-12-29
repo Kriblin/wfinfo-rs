@@ -17,11 +17,12 @@ use crate::{
         Database,
         cache::{ensure_database_files, resolve_database_paths},
     },
+    inventory::{Inventory, inventory_path},
     ui::{
         auto_add::AutoAddState,
         main_window::MainApp,
         settings::SettingsEvent,
-        state::{Shared, WindowTitleState},
+        state::{InventoryState, Shared, WindowTitleState},
         theme::Tone,
     },
 };
@@ -75,6 +76,7 @@ pub(super) struct LiveSettings {
     pub(super) database: Shared<Database>,
     /// The database being loaded again, if one is.
     pub(super) database_reload: Option<DatabaseReload>,
+    pub(super) inventory: InventoryState,
 }
 
 /// A database loading in the background.
@@ -240,6 +242,17 @@ impl LiveSettings {
                     .push("WFINFO_RS_LOG sets the log level.".to_string());
             }
         }
+        if wanted.inventory_file_path != self.current.inventory_file_path
+            && let Err(err) = self.load_inventory(&wanted)
+        {
+            warn!("Inventory not loaded from the saved path: {err:#}");
+            report.problems.push(format!(
+                "the inventory could not be loaded ({err:#}), the previous one stays in use"
+            ));
+            wanted
+                .inventory_file_path
+                .clone_from(&self.current.inventory_file_path);
+        }
         if wanted.window_name != self.current.window_name {
             self.window_title.set(wanted.window_name.clone());
         }
@@ -255,6 +268,15 @@ impl LiveSettings {
 }
 
 impl LiveSettings {
+    /// Shows the inventory of the file `wanted` names and saves changes there from now on.
+    fn load_inventory(&self, wanted: &Config) -> anyhow::Result<()> {
+        let path = inventory_path(wanted)?;
+        let inventory = Inventory::load(&path)?;
+        info!("Loaded inventory from {}", path.display());
+        self.inventory.replace(inventory, path);
+        Ok(())
+    }
+
     /// Registers the hotkeys of `wanted`. On failure the previous ones stay.
     fn rebind_hotkeys(&mut self, wanted: &Config) -> Result<(), String> {
         let parse = |hotkey: &str| {

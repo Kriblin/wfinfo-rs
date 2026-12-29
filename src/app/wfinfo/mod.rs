@@ -244,6 +244,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 log_control,
                 database: db.clone(),
                 database_reload: None,
+                inventory: inventory.clone(),
             };
             let app = MainApp::new(
                 reward_receiver,
