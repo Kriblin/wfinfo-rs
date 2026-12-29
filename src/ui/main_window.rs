@@ -840,12 +840,6 @@ impl eframe::App for MainApp {
         self.update_overlay_sink();
     }
 
-    /// Transparent, so the overlay windows show the game behind them. The main window paints
-    /// its own background in [`Self::ui`].
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0; 4]
-    }
-
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui.painter().rect_filled(ui.max_rect(), 0.0, palette::BG);
 
@@ -883,6 +877,12 @@ impl eframe::App for MainApp {
         let ctx = ui.ctx().clone();
         self.show_tool_windows(&ctx);
         self.show_overlays(&ctx, view.shows_in_game());
+    }
+
+    /// Transparent, so the overlay windows show the game behind them. The main window paints
+    /// its own background in [`Self::ui`].
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
     }
 }
 
