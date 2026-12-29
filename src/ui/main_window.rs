@@ -16,7 +16,7 @@ use crate::{
         monitors::{XMonitor, first_monitor, image_to_screen, list_monitors, monitor_of_rect},
         source::find_window_by_title,
     },
-    config::{CaptureMode, Config},
+    config::{CaptureMode, Config, MarketPlatform},
     database::Database,
     market::MarketHandle,
     ui::{
@@ -62,6 +62,9 @@ pub struct MainApp {
     ownership_revision: u64,
     inventory_open: Arc<AtomicBool>,
     inventory_app: Arc<Mutex<InventoryApp>>,
+    market: MarketHandle,
+    /// The platform and crossplay setting the market prices are fetched for.
+    market_platform: (MarketPlatform, bool),
     market_open: Arc<AtomicBool>,
     market_app: Arc<Mutex<MarketApp>>,
     snapit_receiver: Option<mpsc::Receiver<SnapCapture>>,
@@ -264,7 +267,9 @@ impl MainApp {
                 market.clone(),
             ))),
             market_open: Arc::new(AtomicBool::new(false)),
-            market_app: Arc::new(Mutex::new(MarketApp::new(market))),
+            market_app: Arc::new(Mutex::new(MarketApp::new(market.clone()))),
+            market,
+            market_platform: (config.market_platform, config.market_crossplay),
             ownership_revision: inventory.revision(),
             snapit_receiver: None,
             snapit_open: Arc::new(AtomicBool::new(false)),
@@ -327,6 +332,12 @@ impl MainApp {
             }
         }
         self.scan_hotkey.clone_from(&config.hotkey);
+        let market_platform = (config.market_platform, config.market_crossplay);
+        if self.market_platform != market_platform {
+            self.market_platform = market_platform;
+            self.market
+                .set_platform(config.market_platform, config.market_crossplay);
+        }
         let title = self.window_title_state.get();
         if title != self.window_title_input.trim() {
             if self.capture_mode == CaptureMode::Window {

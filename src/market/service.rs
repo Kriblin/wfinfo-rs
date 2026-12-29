@@ -160,6 +160,15 @@ pub struct MarketState {
 }
 
 impl MarketState {
+    /// Forgets the fetched prices and histories, which are those of one platform. Entries that
+    /// are still loading stay: their requests are answered after the change.
+    fn drop_fetched(&mut self) {
+        self.prices
+            .retain(|_, entry| matches!(entry, Fetched::Loading));
+        self.history
+            .retain(|_, entry| matches!(entry, Fetched::Loading));
+    }
+
     pub fn is_signed_in(&self) -> bool {
         matches!(self.status, SignInStatus::SignedIn { .. })
     }
@@ -232,6 +241,11 @@ pub enum MarketCommand {
     LoadHistory {
         slugs: Vec<String>,
     },
+    /// Switches to the prices of another platform. Send through [`MarketHandle::set_platform`].
+    SetPlatform {
+        platform: MarketPlatform,
+        crossplay: bool,
+    },
     SignOut,
     RefreshOrders,
     CreateOrder(OrderRequest),
@@ -287,6 +301,20 @@ impl MarketHandle {
 
     pub fn send(&self, ctx: &egui::Context, command: MarketCommand) {
         *lock(&self.repaint) = Some(ctx.clone());
+        if self.sender.send(command).is_err() {
+            lock(&self.state).message = Some(StatusMessage::error(
+                "The warframe.market worker has stopped. Restart the app.",
+            ));
+        }
+    }
+
+    /// Shows the prices of `platform` from now on, plus crossplay orders with `crossplay`.
+    /// The windows ask for the prices they show again.
+    pub fn set_platform(&self, platform: MarketPlatform, crossplay: bool) {
+        let command = MarketCommand::SetPlatform {
+            platform,
+            crossplay,
+        };
         if self.sender.send(command).is_err() {
             lock(&self.state).message = Some(StatusMessage::error(
                 "The warframe.market worker has stopped. Restart the app.",
@@ -413,6 +441,14 @@ impl Worker {
                         state.history.insert(slug, entry);
                     });
                 }
+                Ok(())
+            }
+            MarketCommand::SetPlatform {
+                platform,
+                crossplay,
+            } => {
+                client.set_platform(platform, crossplay)?;
+                self.update(MarketState::drop_fetched);
                 Ok(())
             }
             MarketCommand::SignOut => {
@@ -645,5 +681,31 @@ mod tests {
         state.sort_orders();
         let ids: Vec<&str> = state.orders.iter().map(|o| o.id.as_str()).collect();
         assert_eq!(ids, vec!["3", "2", "1"]);
+    }
+
+    #[test]
+    fn platform_change_drops_fetched_prices_but_keeps_loading_ones() {
+        let mut state = MarketState::default();
+        let fetched_at = Instant::now();
+        state.prices.insert(
+            "failed".to_string(),
+            Fetched::Failed {
+                error: "offline".to_string(),
+                fetched_at,
+            },
+        );
+        state.prices.insert("queued".to_string(), Fetched::Loading);
+        state.history.insert(
+            "failed".to_string(),
+            Fetched::Failed {
+                error: "offline".to_string(),
+                fetched_at,
+            },
+        );
+
+        state.drop_fetched();
+
+        assert_eq!(state.prices.keys().collect::<Vec<_>>(), ["queued"]);
+        assert!(state.history.is_empty());
     }
 }
