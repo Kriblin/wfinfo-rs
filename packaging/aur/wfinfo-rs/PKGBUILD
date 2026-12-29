@@ -6,8 +6,8 @@ pkgdesc="Linux-compatible Warframe relic reward value overlay (WFinfo port)"
 arch=('x86_64')
 url="https://gitlab.com/kriblin-tools/wfinfo-rs"
 license=('GPL-3.0-only' 'OFL-1.1')
-depends=('gcc-libs' 'glibc' 'leptonica' 'libcrypto-awslc' 'libx11' 'libxcb' 'libxkbcommon'
-         'libxtst' 'mesa' 'tesseract' 'tesseract-data-eng' 'wayland')
+depends=('glibc' 'leptonica' 'libcrypto-awslc' 'libgcc' 'libstdc++' 'libx11' 'libxcb'
+         'libxkbcommon' 'libxtst' 'mesa' 'tesseract' 'tesseract-data-eng' 'wayland')
 makedepends=('cargo' 'clang' 'cmake' 'pkgconf')
 optdepends=('xdg-desktop-portal: screen capture on Wayland'
             'pipewire: screen capture on Wayland')

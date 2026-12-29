@@ -8,7 +8,7 @@ arch=('x86_64')
 url="https://gitlab.com/kriblin-tools/wfinfo-rs"
 license=('GPL-3.0-only' 'OFL-1.1')
 # Tesseract/Leptonica are statically linked; only the OCR language data is needed.
-depends=('gcc-libs' 'glibc' 'libx11' 'libxcb' 'libxkbcommon' 'libxtst' 'mesa'
+depends=('glibc' 'libgcc' 'libstdc++' 'libx11' 'libxcb' 'libxkbcommon' 'libxtst' 'mesa'
          'tesseract-data-eng' 'wayland')
 optdepends=('xdg-desktop-portal: screen capture on Wayland'
             'pipewire: screen capture on Wayland')
