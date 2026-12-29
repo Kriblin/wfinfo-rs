@@ -6,6 +6,7 @@ use std::{
 };
 
 mod detection;
+mod log_tail;
 mod triggers;
 
 use detection::{Detection, run_detection};
@@ -150,7 +151,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
             event_sender.clone(),
             config.capture_delay_ms,
             screen_state.clone(),
-            scan_status.clone(),
+            &scan_status,
             auto_add.clone(),
         );
     } else {
@@ -230,12 +231,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                         }
                     }))
                     .unwrap_or_else(|payload| {
-                        let message = payload
-                            .downcast_ref::<&str>()
-                            .map(ToString::to_string)
-                            .or_else(|| payload.downcast_ref::<String>().cloned())
-                            .unwrap_or_else(|| "unknown panic".to_string());
-                        error!("Scan crashed: {message}");
+                        error!("Scan crashed: {}", panic_message(&*payload));
                         ScanOutcome::Failed("The scan crashed, see the log".to_string())
                     });
 
@@ -265,6 +261,15 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     // Clean up OCR resources
     shutdown_ocr();
     Ok(())
+}
+
+/// The message of a caught panic.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(ToString::to_string)
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_string())
 }
 
 /// How the overlays over the game are drawn, from `WFINFO_RS_OVERLAY`.

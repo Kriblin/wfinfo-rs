@@ -34,8 +34,8 @@ use crate::{
             SnapCapture, SnapItApp, TileLabel, draw_tile_labels, overlay_bounds, tile_labels,
         },
         state::{
-            InventoryState, LastCaptureState, MainUiState, ScanStatus, WindowCaptureState,
-            WindowTitleState,
+            InventoryState, LastCaptureState, LogWatch, MainUiState, ScanStatus,
+            WindowCaptureState, WindowTitleState,
         },
         theme::{self, Tone, palette, widgets},
     },
@@ -510,7 +510,7 @@ impl MainApp {
         widgets::section_label(ui, "Last relic");
         ui.add_space(4.0);
         let scan_hint = [(self.scan_hotkey.as_str(), "scan now")];
-        let log_problem = self.ui_state.scan.log_problem();
+        let log = self.ui_state.scan.log();
         match self.last_capture_state.rewards() {
             Some([]) => widgets::empty_state(
                 ui,
@@ -525,27 +525,25 @@ impl MainApp {
                         draw_reward_list(ui, rewards, Some(&self.inventory));
                     });
             }
-            None if log_problem.is_some() => widgets::empty_state(
-                ui,
-                "No relic yet",
-                &format!(
-                    "Could not read the game log: {}. Check its path in Settings.",
-                    log_problem.as_deref().unwrap_or_default()
-                ),
-                &scan_hint,
-            ),
-            None if self.ui_state.scan.log_watched() => widgets::empty_state(
-                ui,
-                "No relic yet",
-                "Open a relic reward screen: the scan starts by itself.",
-                &scan_hint,
-            ),
-            None => widgets::empty_state(
-                ui,
-                "No relic yet",
-                "Set the game log in Settings to scan reward screens automatically.",
-                &scan_hint,
-            ),
+            None => {
+                let hint = match log {
+                    LogWatch::Watching => {
+                        "Open a relic reward screen: the scan starts by itself.".to_string()
+                    }
+                    LogWatch::Waiting => "The game log is not there yet. Start Warframe: the \
+                                          scan then starts by itself."
+                        .to_string(),
+                    LogWatch::Failed(problem) => format!(
+                        "Could not read the game log: {problem}. WFinfo-rs keeps trying; check \
+                         its path in Settings."
+                    ),
+                    LogWatch::NotSet => {
+                        "Set the game log in Settings to scan reward screens automatically."
+                            .to_string()
+                    }
+                };
+                widgets::empty_state(ui, "No relic yet", &hint, &scan_hint);
+            }
         }
     }
 

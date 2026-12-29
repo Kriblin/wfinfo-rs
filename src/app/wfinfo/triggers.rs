@@ -1,6 +1,5 @@
 use std::{
-    fs::File,
-    io::{self, BufRead, BufReader, Seek, SeekFrom},
+    panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -13,8 +12,11 @@ use std::{
 
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use log::{debug, error, info, warn};
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
+use super::{
+    log_tail::{LogTail, TailState},
+    panic_message,
+};
 use crate::ui::{
     auto_add::{AutoAddState, ClickTracking},
     state::{SCREEN_TIMEOUT, ScanStatus},
@@ -105,132 +107,105 @@ impl RewardScreenTracker {
     }
 }
 
-/// Reads the complete lines after `position`.
+/// How often the game log is read while it is there.
+const TAIL_INTERVAL: Duration = Duration::from_millis(100);
+/// How often a missing or unreadable game log is tried again.
+const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Reads the game log at `path` and sends a trigger for every reward screen in it.
 ///
-/// Returns the lines and the position after the last complete line. A partial last line is
-/// left for the next call, so a line written in two parts is not read as two broken halves.
-/// If the file got shorter (the game started a new log), reading starts over from the beginning.
-fn read_new_lines(path: &Path, position: u64) -> io::Result<(Vec<String>, u64)> {
-    let mut file = File::open(path)?;
-    let position = if file.metadata()?.len() < position {
-        info!("{} was truncated, reading from the start", path.display());
-        0
-    } else {
-        position
-    };
-    file.seek(SeekFrom::Start(position))?;
-
-    let mut reader = BufReader::new(file);
-    let mut lines = Vec::new();
-    let mut consumed = position;
-    let mut buffer = Vec::new();
-    loop {
-        buffer.clear();
-        let read = reader.read_until(b'\n', &mut buffer)?;
-        if read == 0 || buffer.last() != Some(&b'\n') {
-            break;
-        }
-        consumed += read as u64;
-        let line = String::from_utf8_lossy(&buffer);
-        lines.push(line.trim_end_matches(['\n', '\r']).to_string());
-    }
-    Ok((lines, consumed))
-}
-
+/// The reading never stops: a log that is missing, unreadable or replaced is tried again, so
+/// the app can be started before the game. `status` shows what the reader is doing.
 pub(super) fn log_watcher(
     path: PathBuf,
     event_sender: mpsc::Sender<CaptureTrigger>,
     capture_delay_ms: u64,
     screen_state: RewardScreenState,
-    status: ScanStatus,
+    status: &ScanStatus,
     auto_add: AutoAddState,
 ) {
-    debug!("Path: {}", path.display());
-    let mut position = match File::open(&path).and_then(|mut file| file.seek(SeekFrom::End(0))) {
-        Ok(position) => position,
-        Err(err) => {
-            error!("Failed to open file {}: {}", path.display(), err);
-            status.set_log_failed(format!("Cannot open {}: {err}", path.display()));
-            return;
-        }
-    };
-
-    thread::spawn(move || {
-        debug!("Position: {position}");
-
-        let (sender, receiver) = mpsc::channel();
-        let watcher_config =
-            notify::Config::default().with_poll_interval(Duration::from_millis(100));
-        let mut watcher = match RecommendedWatcher::new(sender, watcher_config) {
-            Ok(watcher) => watcher,
-            Err(err) => {
-                error!("Failed to create file watcher: {err}");
-                status.set_log_failed(format!("Cannot create a file watcher: {err}"));
-                return;
-            }
-        };
-
-        if let Err(err) = watcher.watch(&path, RecursiveMode::NonRecursive) {
-            error!("Failed to watch file {}: {}", path.display(), err);
-            status.set_log_failed(format!("Cannot watch {}: {err}", path.display()));
-            return;
-        }
-        status.set_log_watching();
-
-        let mut tracker = RewardScreenTracker {
-            open_since: None,
-            state: screen_state,
-            status: status.clone(),
-            auto_add,
-        };
-        loop {
-            match receiver.recv() {
-                Ok(Err(err)) => {
-                    error!("File watcher error for {}: {}", path.display(), err);
-                }
-                Ok(Ok(event)) => {
-                    if !event.kind.is_modify() {
-                        continue;
-                    }
-
-                    let lines = match read_new_lines(&path, position) {
-                        Ok((lines, new_position)) => {
-                            position = new_position;
-                            lines
-                        }
-                        Err(err) => {
-                            error!("Failed to read {}: {}", path.display(), err);
-                            continue;
-                        }
-                    };
-
+    let thread_status = status.clone();
+    let spawned = thread::Builder::new()
+        .name("game-log".to_string())
+        .spawn(move || {
+            let status = thread_status;
+            let mut tracker = RewardScreenTracker {
+                open_since: None,
+                state: screen_state,
+                status: status.clone(),
+                auto_add,
+            };
+            let mut tail = LogTail::new(path.clone());
+            let mut shown: Option<TailState> = None;
+            loop {
+                // A panic must not end the reading or leave the status at "watching".
+                let step = panic::catch_unwind(AssertUnwindSafe(|| {
+                    let lines = tail.poll();
                     let now = Instant::now();
                     let mut triggered = false;
                     for line in &lines {
                         triggered |= tracker.on_line(line, now);
                     }
-                    debug!("Log position: {position}");
-
-                    if triggered {
-                        info!("Detected, waiting for {capture_delay_ms} ms...");
-                        let event_sender = event_sender.clone();
-                        // Wait in a separate thread so the watcher keeps reading the log.
-                        thread::spawn(move || {
-                            sleep(Duration::from_millis(capture_delay_ms));
-                            if let Err(err) = event_sender.send(CaptureTrigger::Automatic) {
-                                error!("Failed to send event: {err}");
-                            }
-                        });
+                    triggered
+                }));
+                let triggered = match step {
+                    Ok(triggered) => triggered,
+                    Err(payload) => {
+                        error!("Reading the game log crashed: {}", panic_message(&*payload));
+                        tail = LogTail::new(path.clone());
+                        shown = None;
+                        status.set_log_failed("Reading the game log crashed, trying again");
+                        sleep(RETRY_INTERVAL);
+                        continue;
                     }
+                };
+
+                if shown.as_ref() != Some(tail.state()) {
+                    show_tail_state(&path, tail.state(), &status);
+                    shown = Some(tail.state().clone());
                 }
-                Err(err) => {
-                    error!("File watcher channel closed, stopping log watcher: {err}");
-                    status.set_log_failed("The log watcher stopped");
-                    break;
+
+                if triggered {
+                    info!("Detected, waiting for {capture_delay_ms} ms...");
+                    let event_sender = event_sender.clone();
+                    // Wait in a separate thread so the log is still read meanwhile.
+                    thread::spawn(move || {
+                        sleep(Duration::from_millis(capture_delay_ms));
+                        if let Err(err) = event_sender.send(CaptureTrigger::Automatic) {
+                            error!("Failed to send event: {err}");
+                        }
+                    });
                 }
+
+                sleep(if *tail.state() == TailState::Watching {
+                    TAIL_INTERVAL
+                } else {
+                    RETRY_INTERVAL
+                });
             }
+        });
+    if let Err(err) = spawned {
+        error!("Failed to start the game log reader: {err}");
+        status.set_log_failed(format!("Cannot start the log reader: {err}"));
+    }
+}
+
+/// Logs a change of the reader's state and shows it in the UI.
+fn show_tail_state(path: &Path, state: &TailState, status: &ScanStatus) {
+    match state {
+        TailState::Watching => {
+            info!("Reading the game log {}", path.display());
+            status.set_log_watching();
         }
-    });
+        TailState::Missing => {
+            info!("Game log {} not found, waiting for it", path.display());
+            status.set_log_waiting();
+        }
+        TailState::Unreadable(err) => {
+            error!("Cannot read the game log {}: {err}", path.display());
+            status.set_log_failed(format!("Cannot read {}: {err}", path.display()));
+        }
+    }
 }
 
 /// Listens for left clicks anywhere on the screen and reports them to auto add, which uses
@@ -314,12 +289,6 @@ pub(super) fn hotkey_watcher(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs::{self, OpenOptions},
-        io::Write,
-        time::{SystemTime, UNIX_EPOCH},
-    };
-
     use super::*;
     use crate::ui::state::ScanStage;
 
@@ -451,60 +420,5 @@ mod tests {
         ));
         assert!(!tracker.on_line(COUNTDOWN_DONE, now));
         assert!(tracker.open_since.is_none());
-    }
-
-    fn temp_log() -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "wfinfo-rs-triggers-test-{}-{}",
-            std::process::id(),
-            nanos
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir.join("EE.log")
-    }
-
-    fn append(path: &Path, text: &str) {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
-        file.write_all(text.as_bytes()).unwrap();
-    }
-
-    #[test]
-    fn reads_only_complete_lines() {
-        let path = temp_log();
-        append(&path, "first\r\nsecond\nthi");
-
-        let (lines, position) = read_new_lines(&path, 0).unwrap();
-        assert_eq!(lines, ["first", "second"]);
-        assert_eq!(position, "first\r\nsecond\n".len() as u64);
-
-        // The partial line is completed by a later write.
-        append(&path, "rd\nfourth\n");
-        let (lines, position) = read_new_lines(&path, position).unwrap();
-        assert_eq!(lines, ["third", "fourth"]);
-        assert_eq!(position, fs::metadata(&path).unwrap().len());
-
-        let (lines, same_position) = read_new_lines(&path, position).unwrap();
-        assert!(lines.is_empty());
-        assert_eq!(same_position, position);
-    }
-
-    #[test]
-    fn truncated_log_is_read_from_start() {
-        let path = temp_log();
-        append(&path, "old line one\nold line two\n");
-        let (_, position) = read_new_lines(&path, 0).unwrap();
-
-        fs::write(&path, "new\n").unwrap();
-        let (lines, new_position) = read_new_lines(&path, position).unwrap();
-        assert_eq!(lines, ["new"]);
-        assert_eq!(new_position, 4);
     }
 }

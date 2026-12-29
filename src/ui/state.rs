@@ -194,12 +194,14 @@ const COUNTDOWN_FRAME: Duration = Duration::from_millis(100);
 
 /// Whether the game log is watched for reward screens.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum LogWatch {
+pub enum LogWatch {
     /// No game log is configured.
     #[default]
     NotSet,
+    /// The game log is not there yet, e.g. the game has not been started. It is tried again.
+    Waiting,
     Watching,
-    /// A game log is configured but cannot be watched.
+    /// The game log is there but cannot be read. It is tried again.
     Failed(String),
 }
 
@@ -280,7 +282,12 @@ impl ScanStatus {
         self.change(|inner| inner.log = LogWatch::Watching);
     }
 
-    /// The configured game log cannot be watched (anymore).
+    /// The game log does not exist yet; the reader waits for it.
+    pub fn set_log_waiting(&self) {
+        self.change(|inner| inner.log = LogWatch::Waiting);
+    }
+
+    /// The game log cannot be read; the reader keeps trying.
     pub fn set_log_failed(&self, error: impl Into<String>) {
         let error = error.into();
         self.change(|inner| inner.log = LogWatch::Failed(error));
@@ -308,19 +315,11 @@ impl ScanStatus {
         });
     }
 
-    pub fn log_watched(&self) -> bool {
+    /// Whether the game log is read.
+    pub fn log(&self) -> LogWatch {
         self.inner
             .lock()
-            .is_ok_and(|inner| inner.log == LogWatch::Watching)
-    }
-
-    /// Why the configured game log is not watched, if it failed.
-    pub fn log_problem(&self) -> Option<String> {
-        let inner = self.inner.lock().ok()?;
-        match &inner.log {
-            LogWatch::Failed(error) => Some(error.clone()),
-            LogWatch::NotSet | LogWatch::Watching => None,
-        }
+            .map_or(LogWatch::NotSet, |inner| inner.log.clone())
     }
 
     pub fn view(&self, now: Instant) -> StatusView {
@@ -441,10 +440,15 @@ fn status_view(inner: &ScanStatusInner, now: Instant) -> StatusView {
             "HOTKEY ONLY",
             "Game log not set: scans start by hotkey",
         ),
+        LogWatch::Waiting => (
+            Tone::Neutral,
+            "WAITING FOR GAME",
+            "Game log not found yet: scans start by hotkey",
+        ),
         LogWatch::Failed(_) => (
             Tone::Working,
             "LOG NOT WATCHED",
-            "Game log unreadable: scans start by hotkey",
+            "Game log unreadable, retrying: scans start by hotkey",
         ),
     };
     StatusView {
@@ -654,16 +658,19 @@ mod tests {
         status.set_log_watching();
         assert_eq!(status.view(now).label, "WATCHING");
         assert_eq!(status.view(now).next_change, None);
-        assert!(status.log_watched());
+        assert_eq!(status.log(), LogWatch::Watching);
 
-        status.set_log_failed("File watcher stopped");
+        status.set_log_waiting();
+        assert_eq!(status.view(now).label, "WAITING FOR GAME");
+        assert_eq!(status.log(), LogWatch::Waiting);
+
+        status.set_log_failed("Permission denied");
         let view = status.view(now);
         assert_eq!(view.label, "LOG NOT WATCHED");
         assert_eq!(view.tone, Tone::Working);
-        assert!(!status.log_watched());
         assert_eq!(
-            status.log_problem().as_deref(),
-            Some("File watcher stopped")
+            status.log(),
+            LogWatch::Failed("Permission denied".to_string())
         );
     }
 
