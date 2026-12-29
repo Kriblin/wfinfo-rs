@@ -10,6 +10,7 @@ mod capture;
 mod config;
 mod database;
 mod error;
+mod input;
 mod inventory;
 mod market;
 mod models;

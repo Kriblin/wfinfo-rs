@@ -17,9 +17,12 @@ use super::{
     log_tail::{LogTail, TailState},
     panic_message,
 };
-use crate::ui::{
-    auto_add::{AutoAddState, ClickTracking},
-    state::{RewardAdds, SCREEN_TIMEOUT, ScanStatus},
+use crate::{
+    input::{self, MouseEvent},
+    ui::{
+        auto_add::{AutoAddState, ClickTracking},
+        state::{RewardAdds, SCREEN_TIMEOUT, ScanStatus},
+    },
 };
 
 /// Log lines that mean a relic reward screen is shown. One screen writes several of them.
@@ -280,41 +283,36 @@ fn show_tail_state(path: &Path, state: &TailState, status: &ScanStatus) {
 /// or the first add buttons are shown: the listener cannot be stopped. Auto add ignores clicks
 /// while it is off, and the buttons ignore them while none is shown.
 ///
-/// rdev needs an X server (XWayland is enough, as the game runs there). If it cannot listen,
-/// auto add selects the best pick instead and the add buttons do nothing.
+/// The listener needs an X server (XWayland is enough, as the game runs there). If it cannot
+/// listen, auto add selects the best pick instead and the add buttons do nothing.
 pub(super) fn click_watcher(auto_add: AutoAddState, reward_adds: RewardAdds) {
     thread::spawn(move || {
-        let mut position = (0.0, 0.0);
         // Logged once, to tell a listener that runs but is sent nothing from one that works.
         let mut seen = false;
         auto_add.set_click_tracking(ClickTracking::Active);
         info!("Listening for the mouse (auto add, + buttons of the reward cards)");
         let listener = auto_add.clone();
-        let result = rdev::listen(move |event| {
+        let result = input::listen_mouse(move |event| {
             if !seen {
                 seen = true;
                 info!("The mouse listener receives events");
             }
-            match event.event_type {
-                rdev::EventType::MouseMove { x, y } => {
-                    position = (x, y);
-                    reward_adds.pointer_moved(x, y);
-                }
-                rdev::EventType::ButtonPress(rdev::Button::Left) => {
+            match event {
+                MouseEvent::Moved { x, y } => reward_adds.pointer_moved(x, y),
+                MouseEvent::LeftPressed { x, y } => {
                     let now = Instant::now();
-                    listener.click(position.0, position.1, now);
-                    let added = reward_adds.click(position.0, position.1, now);
-                    debug!("Left click at {position:?}; reward added from its card: {added}");
+                    listener.click(x, y, now);
+                    let added = reward_adds.click(x, y, now);
+                    debug!("Left click at ({x}, {y}); reward added from its card: {added}");
                 }
-                _ => {}
             }
         });
         if let Err(err) = result {
             warn!(
                 "Cannot listen for clicks: auto add selects the best pick and the + buttons of \
-                 the reward cards do nothing: {err:?}"
+                 the reward cards do nothing: {err:#}"
             );
-            auto_add.set_click_tracking(ClickTracking::Unavailable(format!("{err:?}")));
+            auto_add.set_click_tracking(ClickTracking::Unavailable(format!("{err:#}")));
         }
     });
 }
