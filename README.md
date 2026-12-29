@@ -45,6 +45,7 @@ To build and run WFinfo-rs, you need the following system dependencies:
 - **Rust**: Edition 2024 (stable recommended). Install via [rustup.rs](https://rustup.rs).
 - **Xberg Tesseract OCR**: Required for OCR processing. Ensure English language data (`tessdata/eng.traineddata`) is installed.
 - **libxrandr**: Required for X11 screenshot capturing.
+- **libpipewire**: Required for Wayland screenshot capturing; the binary links it on every Linux system, also when only X11 is used.
 - **curl**: Optional; only needed if you use the helper scripts to download Tesseract OCR language data.
 
 ### Steps
