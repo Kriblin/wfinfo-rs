@@ -114,7 +114,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     info!("Ensuring database files are available");
     let (prices_path, items_path) = ensure_database_files(&config)?;
 
-    let db = Arc::new(Database::load_from_file(&prices_path, &items_path)?);
+    let db = Shared::new(Database::load_from_file(&prices_path, &items_path)?);
 
     info!("Loaded database");
 
@@ -176,7 +176,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 config: scan_config.clone(),
                 window_title: window_title_state.clone(),
                 window_capture: window_capture_state.clone(),
-                database: Arc::clone(&db),
+                database: db.clone(),
                 screen_state,
                 reward_sender,
                 auto_add: auto_add.clone(),
@@ -201,7 +201,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                                 &worker.config.get(),
                                 &worker.window_title.get(),
                                 &worker.window_capture,
-                                &worker.database,
+                                &worker.database.get(),
                                 &snapit_sender,
                             )
                         } else {
@@ -242,6 +242,8 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 hotkeys,
                 log_watcher,
                 log_control,
+                database: db.clone(),
+                database_reload: None,
             };
             let app = MainApp::new(
                 reward_receiver,
@@ -249,7 +251,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 window_title_ui,
                 window_capture_ui,
                 &config_clone,
-                db,
+                db.get(),
                 inventory,
                 auto_add,
                 config_path,
@@ -416,7 +418,8 @@ struct ScanWorker {
     config: Shared<Config>,
     window_title: WindowTitleState,
     window_capture: WindowCaptureState,
-    database: Arc<Database>,
+    /// The database in effect; each scan works with that of its start.
+    database: Shared<Database>,
     screen_state: RewardScreenState,
     reward_sender: mpsc::Sender<RewardScan>,
     auto_add: AutoAddState,
@@ -441,6 +444,7 @@ impl ScanWorker {
             inventory,
         } = self;
         let config = config.get();
+        let database = &*database.get();
         let outcome;
 
         let mut retries_done = 0;

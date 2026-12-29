@@ -309,6 +309,21 @@ impl MainApp {
         }
     }
 
+    /// Uses `database`, loaded again while the app runs, in every window.
+    pub fn set_database(&mut self, database: Arc<Database>) {
+        if let Ok(mut app) = self.inventory_app.lock() {
+            app.set_database(Arc::clone(&database));
+        }
+        if let Ok(mut app) = self.snapit_app.lock() {
+            app.set_database(Arc::clone(&database));
+        }
+        if let Ok(mut app) = self.auto_add_app.lock() {
+            app.set_database(Arc::clone(&database));
+        }
+        self.database = database;
+        self.refresh_ownership();
+    }
+
     /// Follows settings that changed while the app runs.
     pub fn apply_config(&mut self, config: &Config) {
         if self.capture_mode != config.capture_mode {
@@ -383,6 +398,11 @@ impl MainApp {
             return;
         }
         self.ownership_revision = revision;
+        self.refresh_ownership();
+    }
+
+    /// Recomputes what is owned of the shown rewards.
+    fn refresh_ownership(&mut self) {
         if let Some(rewards) = self.last_capture_state.rewards_mut() {
             refresh_ownership(rewards, &self.database, &self.inventory);
         }

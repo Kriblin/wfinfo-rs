@@ -161,6 +161,8 @@ impl SettingsState {
 pub enum SettingsEvent {
     /// These settings were saved to the config file.
     Saved(Box<Config>),
+    /// The database files were downloaded again.
+    DatabaseUpdated,
 }
 
 pub struct SettingsApp {
@@ -231,7 +233,7 @@ impl SettingsApp {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        self.poll_database_refresh();
+        self.poll_database_refresh(ui.ctx());
 
         egui::Panel::left("settings-sections")
             .resizable(false)
@@ -599,7 +601,7 @@ impl SettingsApp {
         });
     }
 
-    fn poll_database_refresh(&mut self) {
+    fn poll_database_refresh(&mut self, ctx: &egui::Context) {
         let Some(receiver) = &self.database_refresh_receiver else {
             return;
         };
@@ -612,6 +614,10 @@ impl SettingsApp {
                 let tone = if failed { Tone::Error } else { Tone::Success };
                 self.status = Some((tone, database_refresh_summary(&result)));
                 self.database_refresh_result = Some(result);
+                if !failed && let Some(events) = &self.events {
+                    let _ = events.send(SettingsEvent::DatabaseUpdated);
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
                 self.reload_catalog();
                 self.database_refresh_receiver = None;
                 self.database_refresh_in_progress = false;
@@ -1154,7 +1160,9 @@ mod tests {
 
         app.save_settings(&egui::Context::default());
 
-        let SettingsEvent::Saved(config) = receiver.try_recv().expect("nothing was sent");
+        let Ok(SettingsEvent::Saved(config)) = receiver.try_recv() else {
+            panic!("the saved settings were not sent");
+        };
         assert_eq!(config.window_name, "Warframe on gamescope");
         assert_eq!(
             app.status,

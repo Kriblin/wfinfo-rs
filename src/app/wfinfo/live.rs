@@ -1,10 +1,10 @@
 //! Applies settings saved in the settings window to the running app.
 
-use std::sync::mpsc;
+use std::{path::PathBuf, sync::mpsc, thread};
 
 use eframe::egui;
 use global_hotkey::hotkey::HotKey;
-use log::{info, warn};
+use log::{error, info, warn};
 
 use super::{
     logging::LogControl,
@@ -13,6 +13,10 @@ use super::{
 
 use crate::{
     config::{Args, Config},
+    database::{
+        Database,
+        cache::{ensure_database_files, resolve_database_paths},
+    },
     ui::{
         auto_add::AutoAddState,
         main_window::MainApp,
@@ -24,7 +28,7 @@ use crate::{
 
 /// How applying saved settings went, for the footer of the settings window.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct ApplyReport {
+pub(super) struct ApplyReport {
     /// Settings that could not be applied; their old values stay in use.
     problems: Vec<String>,
     /// Things worth knowing that are not failures.
@@ -67,19 +71,112 @@ pub(super) struct LiveSettings {
     pub(super) hotkeys: Hotkeys,
     pub(super) log_watcher: LogWatcherHandle,
     pub(super) log_control: LogControl,
+    /// Read by the scan thread for each scan.
+    pub(super) database: Shared<Database>,
+    /// The database being loaded again, if one is.
+    pub(super) database_reload: Option<DatabaseReload>,
+}
+
+/// A database loading in the background.
+pub(super) struct DatabaseReload {
+    receiver: mpsc::Receiver<Result<Database, String>>,
+    /// The configured paths it is loaded from, in effect once it is loaded.
+    prices_file_path: Option<PathBuf>,
+    items_file_path: Option<PathBuf>,
+    /// How applying the settings that asked for it went so far. `None` if the settings window
+    /// asked for it after downloading the files, which it reports itself.
+    report: Option<ApplyReport>,
 }
 
 impl LiveSettings {
     /// Applies what the settings window sent since the last call.
-    fn pump(&mut self, main: &mut MainApp) {
+    fn pump(&mut self, main: &mut MainApp, ctx: &egui::Context) {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 SettingsEvent::Saved(saved) => {
                     let report = self.apply(*saved, main);
-                    let (tone, text) = report.status();
-                    main.show_settings_status(tone, text);
+                    if self.database_paths_differ() {
+                        main.show_settings_status(
+                            Tone::Working,
+                            "Saved. Loading the database…".to_string(),
+                        );
+                        self.reload_database(Some(report), ctx);
+                    } else {
+                        let (tone, text) = report.status();
+                        main.show_settings_status(tone, text);
+                    }
                 }
+                SettingsEvent::DatabaseUpdated => self.reload_database(None, ctx),
             }
+        }
+        self.finish_database_reload(main);
+    }
+
+    /// Whether the saved database paths are not those of the database in use.
+    fn database_paths_differ(&self) -> bool {
+        let mut wanted = self.saved.clone();
+        wanted.update_from_args(&self.args);
+        (&wanted.prices_file_path, &wanted.items_file_path)
+            != (
+                &self.current.prices_file_path,
+                &self.current.items_file_path,
+            )
+    }
+
+    /// Loads the database from the saved paths in the background. A reload that is still
+    /// running is given up for this one.
+    fn reload_database(&mut self, report: Option<ApplyReport>, ctx: &egui::Context) {
+        let config = self.saved.clone();
+        let download_missing = report.is_some();
+        let (sender, receiver) = mpsc::channel();
+        self.database_reload = Some(DatabaseReload {
+            receiver,
+            prices_file_path: config.prices_file_path.clone(),
+            items_file_path: config.items_file_path.clone(),
+            report,
+        });
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let database = load_database(&config, download_missing);
+            let _ = sender.send(database.map_err(|err| format!("{err:#}")));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Puts a database that finished loading to use.
+    fn finish_database_reload(&mut self, main: &mut MainApp) {
+        let Some(reload) = &self.database_reload else {
+            return;
+        };
+        let loaded = match reload.receiver.try_recv() {
+            Ok(loaded) => loaded,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("loading stopped before it finished".to_string())
+            }
+        };
+        let Some(reload) = self.database_reload.take() else {
+            return;
+        };
+        let mut report = reload.report;
+        match loaded {
+            Ok(database) => {
+                info!("Loaded the database again");
+                self.database.set(database);
+                main.set_database(self.database.get());
+                self.current.prices_file_path = reload.prices_file_path;
+                self.current.items_file_path = reload.items_file_path;
+            }
+            Err(err) => {
+                error!("Failed to load the database again: {err}");
+                report.get_or_insert_default().problems.push(format!(
+                    "the database could not be loaded ({err}), the previous one stays in use"
+                ));
+            }
+        }
+        if let Some(report) = report {
+            let (tone, text) = report.status();
+            main.show_settings_status(tone, text);
         }
     }
 
@@ -99,6 +196,13 @@ impl LiveSettings {
             report.problems.push(err.to_string());
             return report;
         }
+        // The database is loaded in the background; its paths are in effect once it is.
+        wanted
+            .prices_file_path
+            .clone_from(&self.current.prices_file_path);
+        wanted
+            .items_file_path
+            .clone_from(&self.current.items_file_path);
         if wanted == self.current {
             return report;
         }
@@ -175,6 +279,17 @@ impl LiveSettings {
     }
 }
 
+/// Loads the database from the files `config` names. `download_missing` fetches files that are
+/// not there yet, as the app does when it starts.
+fn load_database(config: &Config, download_missing: bool) -> anyhow::Result<Database> {
+    let (prices_path, items_path) = if download_missing {
+        ensure_database_files(config)?
+    } else {
+        resolve_database_paths(config)?
+    };
+    Ok(Database::load_from_file(&prices_path, &items_path)?)
+}
+
 /// Says which of the settings changed by this save stay overridden by the command line.
 fn override_notes(before: &Config, saved: &Config, wanted: &Config) -> Vec<String> {
     let overridden = [
@@ -232,7 +347,7 @@ impl WfinfoApp {
 
 impl eframe::App for WfinfoApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.live.pump(&mut self.main);
+        self.live.pump(&mut self.main, ctx);
         self.main.logic(ctx, frame);
     }
 
@@ -270,6 +385,23 @@ mod tests {
         );
         // Saving again without touching the hotkey does not repeat the note.
         assert!(override_notes(&saved, &saved, &wanted).is_empty());
+    }
+
+    #[test]
+    fn database_is_loaded_from_the_configured_files() {
+        let config = Config {
+            prices_file_path: Some("test-data/prices.json".into()),
+            items_file_path: Some("test-data/filtered_items.json".into()),
+            ..Config::default()
+        };
+        let database = load_database(&config, false).expect("the test data should load");
+        assert!(!database.sets().is_empty());
+
+        let missing = Config {
+            prices_file_path: Some("test-data/no-such-prices.json".into()),
+            ..config
+        };
+        assert!(load_database(&missing, false).is_err());
     }
 
     #[test]

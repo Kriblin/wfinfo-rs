@@ -53,6 +53,11 @@ impl SnapItApp {
         self
     }
 
+    /// Looks parts up in `database` from now on.
+    pub fn set_database(&mut self, database: Arc<Database>) {
+        self.database = database;
+    }
+
     /// Shows `hotkey` as the Snap-it key from now on.
     pub fn set_hotkey(&mut self, hotkey: String) {
         self.hotkey = hotkey;
