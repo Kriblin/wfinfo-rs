@@ -92,13 +92,18 @@ pub fn recognize_items(
             debug!("Snap-it: no part for {:?}", name.text);
             return None;
         };
-        debug!("Snap-it: {:?} -> {}", name.text, part.name);
+        let window = count_window(name, image_height);
+        let from_window = read_count(window);
+        let from_words = find_count(words, name, image_height);
+        debug!(
+            "Snap-it: {:?} at {:?} in the column at {} -> {}; count window {window:?}: \
+             {from_window:?}, from the words: {from_words:?}",
+            name.text, name.rect, name.column_center, part.name
+        );
         Some(SnapItem {
             item_name: part.name.clone(),
             set_name: set.name.clone(),
-            count: read_count(count_window(name, image_height))
-                .or_else(|| find_count(words, name, image_height))
-                .unwrap_or(1),
+            count: from_window.or(from_words).unwrap_or(1),
             rect: name.rect,
             platinum: part.platinum,
             ducats: part.ducats,

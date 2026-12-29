@@ -1,6 +1,7 @@
 //! Image preparation and OCR for the inventory screen.
 
 use image::{DynamicImage, GenericImageView, GrayImage, Luma, Pixel, Rgb, imageops::FilterType};
+use log::debug;
 use palette::{FromColor, Hsl, Srgb};
 
 use crate::{
@@ -294,9 +295,18 @@ pub fn read_count(image: &DynamicImage, theme: &Theme, window: Rect) -> Result<O
     let crop = image.crop_imm(left, top, right - left, bottom - top);
     let mask = text_mask(&crop, theme);
     // Without digit-sized ink next to an icon Tesseract would only guess.
-    let Some(digits) = count_digits(&shapes(&mask), mask.width(), mask.height(), scale) else {
+    let found = shapes(&mask);
+    let Some(digits) = count_digits(&found, mask.width(), mask.height(), scale) else {
+        debug!(
+            "Snap-it: no count in {window:?}; shapes of at least digit height: {:?}",
+            found
+                .iter()
+                .filter(|shape| shape.height() as f32 >= MIN_DIGIT_HEIGHT * scale)
+                .collect::<Vec<_>>()
+        );
         return Ok(None);
     };
+    debug!("Snap-it: digits in {window:?}: {digits:?}");
     let Some(digits) = digits_image(&mask, &digits) else {
         return Ok(None);
     };
@@ -311,6 +321,7 @@ pub fn read_count(image: &DynamicImage, theme: &Theme, window: Rect) -> Result<O
     image::imageops::replace(&mut padded, &filtered, i64::from(border), i64::from(border));
     let words = with_ocr(|ocr| line_to_words(ocr, &padded))?;
     let text: String = words.iter().map(|word| word.text.as_str()).collect();
+    debug!("Snap-it: count in {window:?} read as {text:?}");
     Ok(parse_count(&text))
 }
 
