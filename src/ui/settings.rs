@@ -4,9 +4,12 @@ use eframe::egui;
 
 use crate::{
     config::{CaptureMode, Config, MarketPlatform},
-    database::cache::{
-        CacheRefreshState, CachedFileRefreshResult, DatabaseRefreshResult, database_cache_status,
-        refresh_database_files_with_status,
+    database::{
+        cache::{
+            CacheRefreshState, CachedFileRefreshResult, DatabaseRefreshResult,
+            database_cache_status, refresh_database_files_with_status, resolve_database_paths,
+        },
+        catalog::{Catalog, CatalogSet, Search, load_catalog},
     },
     ui::theme::{
         self, Tone, palette,
@@ -60,6 +63,13 @@ impl Section {
             Section::Database => "Prices and item data, downloaded from the internet.",
         }
     }
+}
+
+/// Which file the database browser lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CatalogView {
+    Prices,
+    Items,
 }
 
 const LOG_LEVELS: [&str; 6] = ["error", "warn", "info", "debug", "trace", "off"];
@@ -160,6 +170,11 @@ pub struct SettingsApp {
     database_refresh_receiver:
         Option<mpsc::Receiver<std::result::Result<DatabaseRefreshResult, String>>>,
     database_refresh_in_progress: bool,
+    /// The prices and items files for browsing, loaded when the Database section is shown.
+    catalog: Option<Result<Catalog, String>>,
+    catalog_receiver: Option<mpsc::Receiver<Result<Catalog, String>>>,
+    catalog_view: CatalogView,
+    catalog_search: String,
 }
 
 impl SettingsApp {
@@ -188,6 +203,10 @@ impl SettingsApp {
             database_refresh_result: database_cache_status(&config).ok(),
             database_refresh_receiver: None,
             database_refresh_in_progress: false,
+            catalog: None,
+            catalog_receiver: None,
+            catalog_view: CatalogView::Prices,
+            catalog_search: String::new(),
         }
     }
 
@@ -527,6 +546,8 @@ impl SettingsApp {
                 ui.label(egui::RichText::new("Downloading").color(palette::AMBER));
             }
         });
+
+        self.catalog_browser(ui);
     }
 
     fn start_database_refresh(&mut self, ctx: egui::Context) {
@@ -556,6 +577,7 @@ impl SettingsApp {
                 let tone = if failed { Tone::Error } else { Tone::Success };
                 self.status = Some((tone, database_refresh_summary(&result)));
                 self.database_refresh_result = Some(result);
+                self.reload_catalog();
                 self.database_refresh_receiver = None;
                 self.database_refresh_in_progress = false;
             }
@@ -580,6 +602,105 @@ impl SettingsApp {
 
     fn refresh_database_cache_status(&mut self) {
         self.database_refresh_result = database_cache_status(&self.state.to_config()).ok();
+        self.reload_catalog();
+    }
+
+    /// Drops the loaded catalog, so the Database section loads the files again.
+    fn reload_catalog(&mut self) {
+        self.catalog = None;
+        self.catalog_receiver = None;
+    }
+
+    fn start_catalog_load(&mut self, ctx: egui::Context) {
+        let config = self.state.to_config();
+        let (sender, receiver) = mpsc::channel();
+        self.catalog_receiver = Some(receiver);
+        thread::spawn(move || {
+            let catalog = resolve_database_paths(&config)
+                .map(|(prices_path, items_path)| load_catalog(&prices_path, &items_path))
+                .map_err(|err| format!("{err:#}"));
+            let _ = sender.send(catalog);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_catalog_load(&mut self) {
+        let Some(receiver) = &self.catalog_receiver else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(catalog) => {
+                self.catalog = Some(catalog);
+                self.catalog_receiver = None;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.catalog = Some(Err("Loading stopped before it finished".to_string()));
+                self.catalog_receiver = None;
+            }
+        }
+    }
+
+    /// Search and list the prices or the items file.
+    fn catalog_browser(&mut self, ui: &mut egui::Ui) {
+        self.poll_catalog_load();
+        if self.catalog.is_none() && self.catalog_receiver.is_none() {
+            self.start_catalog_load(ui.ctx().clone());
+        }
+
+        ui.add_space(20.0);
+        ui.horizontal(|ui| {
+            widgets::segmented(
+                ui,
+                &mut self.catalog_view,
+                &[
+                    (CatalogView::Prices, "Prices"),
+                    (CatalogView::Items, "Items"),
+                ],
+            );
+            ui.add_space(8.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.catalog_search)
+                    .hint_text(match self.catalog_view {
+                        CatalogView::Prices => "Search prices",
+                        CatalogView::Items => "Search sets and parts",
+                    })
+                    .desired_width(ui.available_width() - 28.0),
+            );
+            if !self.catalog_search.is_empty()
+                && ui
+                    .add(widgets::quiet_button("✕"))
+                    .on_hover_text("Clear the search")
+                    .clicked()
+            {
+                self.catalog_search.clear();
+            }
+        });
+        ui.add_space(8.0);
+
+        let catalog = match &self.catalog {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(egui::RichText::new("Loading").color(palette::MUTED));
+                });
+                return;
+            }
+            Some(Err(err)) => {
+                widgets::banner(
+                    ui,
+                    Tone::Error,
+                    &format!("Could not load the database: {err}"),
+                );
+                return;
+            }
+            Some(Ok(catalog)) => catalog,
+        };
+        let search = Search::new(&self.catalog_search);
+        match self.catalog_view {
+            CatalogView::Prices => prices_list(ui, catalog, &search),
+            CatalogView::Items => items_list(ui, catalog, &search),
+        }
     }
 }
 
@@ -698,6 +819,171 @@ fn refresh_state_label(state: &CacheRefreshState) -> &'static str {
         CacheRefreshState::Skipped => "Not refreshed",
         CacheRefreshState::Failed => "Failed",
     }
+}
+
+const CATALOG_LIST_HEIGHT: f32 = 380.0;
+
+/// How many of how many entries are shown, such as `42 of 715`.
+fn match_count(ui: &mut egui::Ui, shown: usize, total: usize) {
+    ui.label(
+        egui::RichText::new(format!("{shown} of {total}"))
+            .font(theme::mono(11.0))
+            .color(palette::MUTED),
+    );
+}
+
+fn no_matches(ui: &mut egui::Ui) {
+    widgets::empty_state(ui, "No matches", "Try another search.", &[]);
+}
+
+/// A row with the name on the left and `add_right` laid out from the right edge.
+fn catalog_row(ui: &mut egui::Ui, name: egui::RichText, add_right: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            add_right(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(name).truncate());
+            });
+        });
+    });
+}
+
+/// A platinum price, or a muted `no price` when the prices file has none.
+fn price_or_none(ui: &mut egui::Ui, platinum: Option<f32>, color: egui::Color32) {
+    match platinum {
+        Some(platinum) => {
+            widgets::platinum(ui, platinum, 13.0, color);
+        }
+        None => {
+            ui.label(
+                egui::RichText::new("no price")
+                    .font(theme::body(12.0))
+                    .color(palette::MUTED),
+            );
+        }
+    }
+}
+
+fn prices_list(ui: &mut egui::Ui, catalog: &Catalog, search: &Search) {
+    let prices = match &catalog.prices {
+        Ok(prices) => prices,
+        Err(err) => {
+            widgets::banner(
+                ui,
+                Tone::Error,
+                &format!("Could not load the prices: {err}"),
+            );
+            return;
+        }
+    };
+    let matching: Vec<_> = prices
+        .iter()
+        .filter(|entry| search.matches(&entry.name))
+        .collect();
+    match_count(ui, matching.len(), prices.len());
+    if matching.is_empty() {
+        no_matches(ui);
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("catalog-prices")
+        .max_height(CATALOG_LIST_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for entry in matching {
+                catalog_row(ui, egui::RichText::new(&entry.name), |ui| {
+                    widgets::platinum(ui, entry.platinum, 13.0, palette::GOLD);
+                });
+            }
+        });
+}
+
+fn items_list(ui: &mut egui::Ui, catalog: &Catalog, search: &Search) {
+    let items = match &catalog.items {
+        Ok(items) => items,
+        Err(err) => {
+            widgets::banner(ui, Tone::Error, &format!("Could not load the items: {err}"));
+            return;
+        }
+    };
+    if let Err(err) = &catalog.prices {
+        widgets::banner(
+            ui,
+            Tone::Error,
+            &format!("Could not load the prices, so none are shown: {err}"),
+        );
+        ui.add_space(6.0);
+    }
+    let sets: Vec<&CatalogSet> = items
+        .sets
+        .iter()
+        .filter(|set| search.matches_set(set))
+        .collect();
+    let other: Vec<_> = items
+        .other
+        .iter()
+        .filter(|item| search.matches(&item.name))
+        .collect();
+    match_count(
+        ui,
+        sets.len() + other.len(),
+        items.sets.len() + items.other.len(),
+    );
+    if sets.is_empty() && other.is_empty() {
+        no_matches(ui);
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("catalog-items")
+        .max_height(CATALOG_LIST_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for set in sets {
+                set_rows(ui, set);
+                ui.add_space(8.0);
+            }
+            if !other.is_empty() {
+                widgets::section_label(ui, "Other");
+                for item in other {
+                    catalog_row(ui, egui::RichText::new(&item.name), |ui| {
+                        price_or_none(ui, item.platinum, palette::GOLD);
+                    });
+                }
+            }
+        });
+}
+
+/// A set's name, type and price, then one row per part.
+fn set_rows(ui: &mut egui::Ui, set: &CatalogSet) {
+    catalog_row(
+        ui,
+        egui::RichText::new(&set.name).color(palette::TEXT).strong(),
+        |ui| {
+            price_or_none(ui, set.platinum, palette::GOLD);
+            if set.vaulted {
+                widgets::tag(ui, "Vaulted", Tone::Neutral);
+            }
+            ui.label(
+                egui::RichText::new(set.item_type.label())
+                    .font(theme::body(12.0))
+                    .color(palette::MUTED),
+            );
+        },
+    );
+    ui.indent(&set.name, |ui| {
+        for part in &set.parts {
+            let name = if part.required > 1 {
+                format!("{} ×{}", part.name, part.required)
+            } else {
+                part.name.clone()
+            };
+            catalog_row(ui, egui::RichText::new(name).color(palette::MUTED), |ui| {
+                price_or_none(ui, part.platinum, palette::TEXT);
+                ui.add_space(8.0);
+                widgets::ducats(ui, part.ducats, 12.0, palette::MUTED);
+            });
+        }
+    });
 }
 
 fn database_refresh_summary(result: &DatabaseRefreshResult) -> String {

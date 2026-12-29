@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod catalog;
 mod load;
 mod matching;
 mod valuation;
