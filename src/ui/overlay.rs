@@ -271,13 +271,7 @@ pub struct SnapLabels {
 impl OverlayScene {
     /// Whether nothing is shown.
     #[cfg_attr(
-        all(
-            not(test),
-            not(all(
-                unix,
-                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-            ))
-        ),
+        all(not(test), not(free_unix)),
         expect(
             dead_code,
             reason = "only the Wayland layer-shell overlay and the tests use it"
@@ -329,13 +323,7 @@ pub trait OverlaySink: Send + Sync {
 /// What the overlays show at `now`, and how long until that changes by itself (such as the
 /// countdown moving or the rewards timing out). `status` is the scan status at `now`.
 #[cfg_attr(
-    all(
-        not(test),
-        not(all(
-            unix,
-            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-        ))
-    ),
+    all(not(test), not(free_unix)),
     expect(
         dead_code,
         reason = "only the Wayland layer-shell overlay and the tests use it"
@@ -435,13 +423,7 @@ fn from_surface(
 /// The add buttons [`draw_scene`] draws, where they are on the screen (see
 /// [`RewardAdds::show_buttons`]).
 #[cfg_attr(
-    all(
-        not(test),
-        not(all(
-            unix,
-            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-        ))
-    ),
+    all(not(test), not(free_unix)),
     expect(
         dead_code,
         reason = "only the Wayland layer-shell overlay and the tests use it"
@@ -478,10 +460,7 @@ pub fn scene_add_targets(
 /// The areas do not fade in: the surface is drawn only when the scene changes or egui asks, so a
 /// fade would only add frames.
 #[cfg_attr(
-    not(all(
-        unix,
-        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-    )),
+    not(free_unix),
     expect(dead_code, reason = "only the Wayland layer-shell overlay uses it")
 )]
 pub fn draw_scene(
