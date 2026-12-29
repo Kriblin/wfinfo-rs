@@ -1,8 +1,9 @@
 //! Developer tool: runs Snap-it on inventory screenshots.
 //!
-//! `snapit [--write-labels] <image>...` prints the recognized parts. With `--write-labels`, the
-//! results are also written to `labels.json` next to each image, to be checked by hand and then
-//! used as test data.
+//! `snapit [--debug] [--write-labels] <image>...` prints the recognized parts. With
+//! `--write-labels`, the results are also written to `labels.json` next to each image, to be
+//! checked by hand and then used as test data. With `--debug`, it also prints what was read on
+//! each tile: the name, where the count was looked for, and what was found there.
 
 use std::path::Path;
 
@@ -24,16 +25,24 @@ use crate::{
 /// be read or written.
 pub fn run() -> anyhow::Result<()> {
     let mut write_labels = false;
+    let mut debug = false;
     let mut paths = Vec::new();
     for argument in std::env::args().skip(1) {
         match argument.as_str() {
             "--write-labels" => write_labels = true,
+            "--debug" => debug = true,
             _ => paths.push(argument),
         }
     }
     if paths.is_empty() {
-        eprintln!("Usage: snapit [--write-labels] <image>...");
+        eprintln!("Usage: snapit [--debug] [--write-labels] <image>...");
         bail!("No images given");
+    }
+    if debug {
+        env_logger::Builder::new()
+            .filter_module("wfinfo::snapit", log::LevelFilter::Debug)
+            .format_timestamp(None)
+            .init();
     }
 
     let (prices_path, items_path) = ensure_database_files(&Config::default())?;

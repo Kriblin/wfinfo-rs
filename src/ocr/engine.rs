@@ -179,6 +179,11 @@ pub fn line_to_words(ocr: &Tesseract, image: &GrayImage) -> Result<Vec<Word>> {
     image_to_words_with_mode(ocr, image, TessPageSegMode::PSM_SINGLE_LINE)
 }
 
+/// Recognizes a block of text that fills the image, such as the name cut out of one tile.
+pub fn block_to_words(ocr: &Tesseract, image: &GrayImage) -> Result<Vec<Word>> {
+    image_to_words_with_mode(ocr, image, TessPageSegMode::PSM_SINGLE_BLOCK)
+}
+
 fn image_to_words_with_mode(
     ocr: &Tesseract,
     image: &GrayImage,

@@ -170,6 +170,16 @@ mod test {
             Some("Sagek Prime Blueprint")
         );
         assert_eq!(name("AkboltoLink").as_deref(), Some("Akbolto Prime Link"));
+        // Capitals and "I" for "l" in a short first word.
+        assert_eq!(
+            name("DUaIZorenPrimeBlade").as_deref(),
+            Some("Dual Zoren Prime Blade")
+        );
+        // "Prime" lost: the part with "Blueprint" added is closer than the set's blueprint.
+        assert_eq!(
+            name("SagekBarrelBlueprint").as_deref(),
+            Some("Sagek Prime Barrel")
+        );
         assert_eq!(name("AyatanAmberStarBlueprint"), None);
         // Only the common ending matches.
         assert_eq!(name("AlentisPrimeHandle"), None);
@@ -178,6 +188,45 @@ mod test {
         assert_eq!(name("BoltorPrime"), None);
         assert_eq!(name("CorpusShipHangarScene"), None);
         assert_eq!(name(""), None);
+    }
+
+    #[test]
+    fn weapon_blueprint_is_not_the_weapon_another_set_is_built_from() {
+        let db = Database::load_test_data().expect("Failed to load database");
+        let found = |needle: &str| {
+            db.find_part(needle)
+                .map(|(set, part)| (set.name.clone(), part.name.clone(), part.ducats))
+        };
+        let part =
+            |set: &str, name: &str, ducats| Some((set.to_string(), name.to_string(), ducats));
+
+        // Two Lex Primes make Aklex Prime, so "Lex Prime" is a part of that set.
+        assert_eq!(
+            found("LexPrimeBlueprint"),
+            part("Lex Prime Set", "Lex Prime Blueprint", 25)
+        );
+        assert_eq!(
+            found("LexPrimeBluepnnt"),
+            part("Lex Prime Set", "Lex Prime Blueprint", 25)
+        );
+        assert_eq!(
+            found("BroncoPrimeBlueprint"),
+            part("Bronco Prime Set", "Bronco Prime Blueprint", 15)
+        );
+        assert_eq!(
+            found("VastoPrimeBlueprint"),
+            part("Vasto Prime Set", "Vasto Prime Blueprint", 45)
+        );
+        assert_eq!(
+            found("MagnusPrimeBlueprint"),
+            part("Magnus Prime Set", "Magnus Prime Blueprint", 15)
+        );
+        // The finished weapon still is the part of the set it is built into.
+        assert_eq!(found("LexPrime"), part("Aklex Prime Set", "Lex Prime", 0));
+        assert_eq!(
+            found("AklexPrimeBlueprint"),
+            part("Aklex Prime Set", "Aklex Prime Blueprint", 45)
+        );
     }
 
     #[test]
