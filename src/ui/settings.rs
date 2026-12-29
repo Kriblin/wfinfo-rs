@@ -380,161 +380,17 @@ impl SettingsApp {
     }
 
     fn draw_section(&mut self, ui: &mut egui::Ui) {
-        let state = &mut self.state;
         match self.section {
-            Section::Detection => {
-                field(
-                    ui,
-                    "Game log file (EE.log)",
-                    "Reward screens are found in this log, so scans start by themselves. Usually \
-                     ~/.local/share/Steam/steamapps/compatdata/230410/pfx/drive_c/users/\
-                     steamuser/AppData/Local/Warframe/EE.log",
-                    |ui| path_edit(ui, &mut state.game_log_file_path, "not set: hotkey only"),
-                );
-                field(
-                    ui,
-                    "Capture delay",
-                    "Wait this long after the reward screen appears before capturing it.",
-                    |ui| {
-                        ui.add(
-                            egui::DragValue::new(&mut state.capture_delay_ms)
-                                .speed(50)
-                                .range(0..=10_000)
-                                .clamp_existing_to_range(false)
-                                .suffix(" ms"),
-                        )
-                    },
-                );
-                field(
-                    ui,
-                    "Save screenshots",
-                    "Keep every capture in test-images, to report recognition problems.",
-                    |ui| widgets::toggle(ui, &mut state.save_screenshots, "Save to test-images"),
-                );
-                field(
-                    ui,
-                    "Auto add",
-                    "After a mission, list the rewards of each relic you opened so the one you \
-                     picked can be added to your inventory. Opens by itself when the game log is \
-                     set.",
-                    |ui| widgets::toggle(ui, &mut state.auto_add, "Queue relic rewards"),
-                );
-                field(
-                    ui,
-                    "Add from the overlay",
-                    "Show a + on each reward card over the game that adds the reward to your \
-                     inventory. Only prime parts have it. Hidden while auto add is on.",
-                    |ui| widgets::toggle(ui, &mut state.overlay_add_button, "Show the + button"),
-                );
-            }
-            Section::Capture => {
-                field(
-                    ui,
-                    "Capture mode",
-                    "Monitor captures the primary monitor; use it when the window is not found.",
-                    |ui| {
-                        widgets::segmented(
-                            ui,
-                            &mut state.capture_mode,
-                            &[
-                                (CaptureMode::Window, "Window"),
-                                (CaptureMode::Monitor, "Monitor"),
-                            ],
-                        )
-                    },
-                );
-                field(
-                    ui,
-                    "Window name",
-                    "Title of the game window. Some setups, such as gamescope, need a different one.",
-                    |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut state.window_name)
-                                .desired_width(f32::INFINITY),
-                        )
-                    },
-                );
-            }
-            Section::Hotkeys => {
-                field(
-                    ui,
-                    "Scan reward screen",
-                    "Scans the reward screen now, for example when the game log is not set.",
-                    |ui| hotkey_edit(ui, &mut state.hotkey),
-                );
-                field(
-                    ui,
-                    "Snap-it",
-                    "Reads the prime parts on the inventory screen.",
-                    |ui| hotkey_edit(ui, &mut state.snapit_hotkey),
-                );
-            }
-            Section::Market => {
-                field(
-                    ui,
-                    "Platform",
-                    "Prices are those of this platform's players.",
-                    |ui| {
-                        let options: Vec<(MarketPlatform, &str)> = MarketPlatform::ALL
-                            .iter()
-                            .map(|platform| (*platform, platform.label()))
-                            .collect();
-                        widgets::segmented(ui, &mut state.market_platform, &options)
-                    },
-                );
-                field(
-                    ui,
-                    "Crossplay",
-                    "Include orders from players on other platforms who trade crossplay.",
-                    |ui| widgets::toggle(ui, &mut state.market_crossplay, "Include crossplay"),
-                );
-            }
+            Section::Detection => detection_fields(ui, &mut self.state),
+            Section::Capture => capture_fields(ui, &mut self.state),
+            Section::Hotkeys => hotkeys_fields(ui, &mut self.state),
+            Section::Market => market_fields(ui, &mut self.state),
             Section::Files => {
-                let mut changed = false;
-                changed |= field(
-                    ui,
-                    "Prices file",
-                    "prices.json. Empty uses the downloaded copy.",
-                    |ui| path_edit(ui, &mut state.prices_file_path, "default"),
-                )
-                .changed();
-                changed |= field(
-                    ui,
-                    "Items file",
-                    "filtered_items.json. Empty uses the downloaded copy.",
-                    |ui| path_edit(ui, &mut state.items_file_path, "default"),
-                )
-                .changed();
-                field(
-                    ui,
-                    "Inventory file",
-                    "Your owned prime parts and mastered sets. Empty uses the default location.",
-                    |ui| path_edit(ui, &mut state.inventory_file_path, "default"),
-                );
-                if changed {
+                if files_fields(ui, &mut self.state) {
                     self.refresh_database_cache_status();
                 }
             }
-            Section::Logging => {
-                field(
-                    ui,
-                    "Log level",
-                    "How much is written to the terminal.",
-                    |ui| {
-                        let options: Vec<(String, &str)> = LOG_LEVELS
-                            .iter()
-                            .map(|level| (level.to_string(), *level))
-                            .collect();
-                        widgets::segmented(ui, &mut state.log_level, &options)
-                    },
-                );
-                field(
-                    ui,
-                    "Timestamps",
-                    "Start each log line with the time.",
-                    |ui| widgets::toggle(ui, &mut state.log_timestamps, "Show timestamps"),
-                );
-            }
+            Section::Logging => logging_fields(ui, &mut self.state),
             Section::Database => self.database_section(ui),
         }
     }
@@ -758,6 +614,166 @@ impl SettingsApp {
             CatalogView::Items => items_list(ui, catalog, &search),
         }
     }
+}
+
+/// How reward screens are found and what happens with their rewards.
+fn detection_fields(ui: &mut egui::Ui, state: &mut SettingsState) {
+    field(
+        ui,
+        "Game log file (EE.log)",
+        "Reward screens are found in this log, so scans start by themselves. Usually \
+         ~/.local/share/Steam/steamapps/compatdata/230410/pfx/drive_c/users/\
+         steamuser/AppData/Local/Warframe/EE.log",
+        |ui| path_edit(ui, &mut state.game_log_file_path, "not set: hotkey only"),
+    );
+    field(
+        ui,
+        "Capture delay",
+        "Wait this long after the reward screen appears before capturing it.",
+        |ui| {
+            ui.add(
+                egui::DragValue::new(&mut state.capture_delay_ms)
+                    .speed(50)
+                    .range(0..=10_000)
+                    .clamp_existing_to_range(false)
+                    .suffix(" ms"),
+            )
+        },
+    );
+    field(
+        ui,
+        "Save screenshots",
+        "Keep every capture in test-images, to report recognition problems.",
+        |ui| widgets::toggle(ui, &mut state.save_screenshots, "Save to test-images"),
+    );
+    field(
+        ui,
+        "Auto add",
+        "After a mission, list the rewards of each relic you opened so the one you \
+         picked can be added to your inventory. Opens by itself when the game log is \
+         set.",
+        |ui| widgets::toggle(ui, &mut state.auto_add, "Queue relic rewards"),
+    );
+    field(
+        ui,
+        "Add from the overlay",
+        "Show a + on each reward card over the game that adds the reward to your \
+         inventory. Only prime parts have it. Hidden while auto add is on.",
+        |ui| widgets::toggle(ui, &mut state.overlay_add_button, "Show the + button"),
+    );
+}
+
+/// What is captured for a scan.
+fn capture_fields(ui: &mut egui::Ui, state: &mut SettingsState) {
+    field(
+        ui,
+        "Capture mode",
+        "Monitor captures the primary monitor; use it when the window is not found.",
+        |ui| {
+            widgets::segmented(
+                ui,
+                &mut state.capture_mode,
+                &[
+                    (CaptureMode::Window, "Window"),
+                    (CaptureMode::Monitor, "Monitor"),
+                ],
+            )
+        },
+    );
+    field(
+        ui,
+        "Window name",
+        "Title of the game window. Some setups, such as gamescope, need a different one.",
+        |ui| {
+            ui.add(egui::TextEdit::singleline(&mut state.window_name).desired_width(f32::INFINITY))
+        },
+    );
+}
+
+/// The global hotkeys.
+fn hotkeys_fields(ui: &mut egui::Ui, state: &mut SettingsState) {
+    field(
+        ui,
+        "Scan reward screen",
+        "Scans the reward screen now, for example when the game log is not set.",
+        |ui| hotkey_edit(ui, &mut state.hotkey),
+    );
+    field(
+        ui,
+        "Snap-it",
+        "Reads the prime parts on the inventory screen.",
+        |ui| hotkey_edit(ui, &mut state.snapit_hotkey),
+    );
+}
+
+/// Whose prices warframe.market is asked for.
+fn market_fields(ui: &mut egui::Ui, state: &mut SettingsState) {
+    field(
+        ui,
+        "Platform",
+        "Prices are those of this platform's players.",
+        |ui| {
+            let options: Vec<(MarketPlatform, &str)> = MarketPlatform::ALL
+                .iter()
+                .map(|platform| (*platform, platform.label()))
+                .collect();
+            widgets::segmented(ui, &mut state.market_platform, &options)
+        },
+    );
+    field(
+        ui,
+        "Crossplay",
+        "Include orders from players on other platforms who trade crossplay.",
+        |ui| widgets::toggle(ui, &mut state.market_crossplay, "Include crossplay"),
+    );
+}
+
+/// Where the data files are. Returns whether the prices or the items file changed.
+fn files_fields(ui: &mut egui::Ui, state: &mut SettingsState) -> bool {
+    let mut changed = false;
+    changed |= field(
+        ui,
+        "Prices file",
+        "prices.json. Empty uses the downloaded copy.",
+        |ui| path_edit(ui, &mut state.prices_file_path, "default"),
+    )
+    .changed();
+    changed |= field(
+        ui,
+        "Items file",
+        "filtered_items.json. Empty uses the downloaded copy.",
+        |ui| path_edit(ui, &mut state.items_file_path, "default"),
+    )
+    .changed();
+    field(
+        ui,
+        "Inventory file",
+        "Your owned prime parts and mastered sets. Empty uses the default location.",
+        |ui| path_edit(ui, &mut state.inventory_file_path, "default"),
+    );
+    changed
+}
+
+/// What is written to the terminal.
+fn logging_fields(ui: &mut egui::Ui, state: &mut SettingsState) {
+    field(
+        ui,
+        "Log level",
+        "How much is written to the terminal.",
+        |ui| {
+            let options: Vec<(String, &str)> = LOG_LEVELS
+                .iter()
+                .map(|level| (level.to_string(), *level))
+                .collect();
+            widgets::segmented(ui, &mut state.log_level, &options)
+        },
+    );
+    field(
+        ui,
+        "Timestamps",
+        "Start each log line with the time.",
+        |ui| widgets::toggle(ui, &mut state.log_timestamps, "Show timestamps"),
+    );
 }
 
 impl eframe::App for SettingsApp {

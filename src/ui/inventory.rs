@@ -449,55 +449,7 @@ impl InventoryApp {
                     .id_salt("inventory-detail-scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let selected = self
-                            .selected
-                            .as_deref()
-                            .and_then(|name| database.sets().iter().find(|set| set.name == name));
-                        // The charted item: a part picked in this set, otherwise the set.
-                        let chart_name = selected.map(|set| match &self.chart_item {
-                            Some((chart_set, item)) if *chart_set == set.name => item.clone(),
-                            _ => set.name.clone(),
-                        });
-                        let chart_slug = chart_name.as_deref().map(market_slug);
-                        // Loads what is missing or stale; a no-op while it is fresh.
-                        if let (Some(set), Some(slug)) = (selected, &chart_slug) {
-                            self.market.request_prices(ui.ctx(), set_slugs(set), false);
-                            self.market.request_history(ui.ctx(), slug.clone(), false);
-                        }
-                        let market =
-                            MarketInfo::read(&self.market, selected, chart_slug.as_deref());
-                        match (selected, chart_name) {
-                            (Some(set), Some(chart_name)) => {
-                                let mut actions = DetailActions::default();
-                                draw_set_detail(
-                                    ui,
-                                    set,
-                                    &snapshot,
-                                    &market,
-                                    &chart_name,
-                                    &mut actions,
-                                    &mut changes,
-                                );
-                                if let Some(form) = actions.sell {
-                                    self.sell_form = Some(form);
-                                }
-                                if actions.reload_prices {
-                                    self.market.request_prices(ui.ctx(), set_slugs(set), true);
-                                    if let Some(slug) = chart_slug {
-                                        self.market.request_history(ui.ctx(), slug, true);
-                                    }
-                                }
-                                if let Some(item) = actions.chart {
-                                    self.chart_item = Some((set.name.clone(), item));
-                                }
-                            }
-                            _ => widgets::empty_state(
-                                ui,
-                                "No set selected",
-                                "Pick a set to edit its parts and see live prices.",
-                                &[],
-                            ),
-                        }
+                        self.draw_detail(ui, &database, &snapshot, &mut changes);
                     });
             });
 
@@ -517,51 +469,7 @@ impl InventoryApp {
                     .id_salt("inventory-sets-scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let mut any_shown = false;
-                        for item_type in EquipmentType::ALL {
-                            let sets: Vec<&PrimeSet> = database
-                                .sets()
-                                .iter()
-                                .filter(|set| set.item_type == item_type)
-                                .filter(|set| self.filter.matches(set, &snapshot))
-                                .collect();
-                            if sets.is_empty() {
-                                continue;
-                            }
-                            any_shown = true;
-
-                            widgets::section_label(
-                                ui,
-                                &format!("{}  {}", item_type.label(), sets.len()),
-                            );
-                            ui.add_space(4.0);
-                            match self.view {
-                                ViewMode::Grid => draw_set_grid(
-                                    ui,
-                                    &sets,
-                                    &snapshot,
-                                    &mut self.selected,
-                                    &mut changes,
-                                ),
-                                ViewMode::List => draw_set_list(
-                                    ui,
-                                    item_type,
-                                    &sets,
-                                    &snapshot,
-                                    &mut self.selected,
-                                    &mut changes,
-                                ),
-                            }
-                            ui.add_space(14.0);
-                        }
-                        if !any_shown {
-                            widgets::empty_state(
-                                ui,
-                                "No matching sets",
-                                "Change the search or the filters on the left.",
-                                &[],
-                            );
-                        }
+                        self.draw_sets(ui, &database, &snapshot, &mut changes);
                     });
             });
 
@@ -579,6 +487,105 @@ impl InventoryApp {
             });
             // Let the main window refresh the owned counts it shows for the last capture.
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
+
+    /// The right pane: the selected set with its parts, prices and price chart.
+    fn draw_detail(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: &Database,
+        snapshot: &Inventory,
+        changes: &mut Vec<Change>,
+    ) {
+        let selected = self
+            .selected
+            .as_deref()
+            .and_then(|name| database.sets().iter().find(|set| set.name == name));
+        // The charted item: a part picked in this set, otherwise the set.
+        let chart_name = selected.map(|set| match &self.chart_item {
+            Some((chart_set, item)) if *chart_set == set.name => item.clone(),
+            _ => set.name.clone(),
+        });
+        let chart_slug = chart_name.as_deref().map(market_slug);
+        // Loads what is missing or stale; a no-op while it is fresh.
+        if let (Some(set), Some(slug)) = (selected, &chart_slug) {
+            self.market.request_prices(ui.ctx(), set_slugs(set), false);
+            self.market.request_history(ui.ctx(), slug.clone(), false);
+        }
+        let market = MarketInfo::read(&self.market, selected, chart_slug.as_deref());
+        match (selected, chart_name) {
+            (Some(set), Some(chart_name)) => {
+                let mut actions = DetailActions::default();
+                draw_set_detail(
+                    ui,
+                    set,
+                    snapshot,
+                    &market,
+                    &chart_name,
+                    &mut actions,
+                    changes,
+                );
+                if let Some(form) = actions.sell {
+                    self.sell_form = Some(form);
+                }
+                if actions.reload_prices {
+                    self.market.request_prices(ui.ctx(), set_slugs(set), true);
+                    if let Some(slug) = chart_slug {
+                        self.market.request_history(ui.ctx(), slug, true);
+                    }
+                }
+                if let Some(item) = actions.chart {
+                    self.chart_item = Some((set.name.clone(), item));
+                }
+            }
+            _ => widgets::empty_state(
+                ui,
+                "No set selected",
+                "Pick a set to edit its parts and see live prices.",
+                &[],
+            ),
+        }
+    }
+
+    /// The middle: the sets that match the filter, grouped by equipment type.
+    fn draw_sets(
+        &mut self,
+        ui: &mut egui::Ui,
+        database: &Database,
+        snapshot: &Inventory,
+        changes: &mut Vec<Change>,
+    ) {
+        let mut any_shown = false;
+        for item_type in EquipmentType::ALL {
+            let sets: Vec<&PrimeSet> = database
+                .sets()
+                .iter()
+                .filter(|set| set.item_type == item_type)
+                .filter(|set| self.filter.matches(set, snapshot))
+                .collect();
+            if sets.is_empty() {
+                continue;
+            }
+            any_shown = true;
+
+            widgets::section_label(ui, &format!("{}  {}", item_type.label(), sets.len()));
+            ui.add_space(4.0);
+            match self.view {
+                ViewMode::Grid => draw_set_grid(ui, &sets, snapshot, &mut self.selected, changes),
+                ViewMode::List => {
+                    draw_set_list(ui, item_type, &sets, snapshot, &mut self.selected, changes);
+                }
+            }
+            ui.add_space(14.0);
+        }
+        if !any_shown {
+            widgets::empty_state(
+                ui,
+                "No matching sets",
+                "Change the search or the filters on the left.",
+                &[],
+            );
         }
     }
 
@@ -991,6 +998,41 @@ fn draw_set_detail(
     actions: &mut DetailActions,
     changes: &mut Vec<Change>,
 ) {
+    let mastered = draw_set_heading(ui, set, inventory, changes);
+    ui.add_space(10.0);
+
+    draw_set_value(ui, set, market, chart_name, actions);
+    ui.add_space(10.0);
+    draw_price_history(ui, chart_name, market.history.as_ref());
+    ui.add_space(10.0);
+
+    let shown = ShownSet {
+        set,
+        inventory,
+        market,
+        chart_name,
+    };
+    draw_set_parts(ui, &shown, mastered, actions, changes);
+
+    if let Some(message) = &market.message {
+        ui.add_space(8.0);
+        let color = if message.is_error {
+            palette::RED
+        } else {
+            palette::MUTED
+        };
+        ui.add(egui::Label::new(egui::RichText::new(&message.text).color(color)).wrap());
+    }
+}
+
+/// The name of `set`, how complete it is and the switch that marks it as mastered. Returns
+/// whether it is mastered after this frame's click, if any.
+fn draw_set_heading(
+    ui: &mut egui::Ui,
+    set: &PrimeSet,
+    inventory: &Inventory,
+    changes: &mut Vec<Change>,
+) -> bool {
     let flags = part_flags(set, inventory);
     let complete = flags.iter().filter(|done| **done).count();
     let ready = complete == flags.len();
@@ -1017,8 +1059,17 @@ fn draw_set_detail(
     if widgets::toggle(ui, &mut mastered, "Mastered").changed() {
         changes.push(Change::Mastered(set.name.clone(), mastered));
     }
-    ui.add_space(10.0);
+    mastered
+}
 
+/// What `set` is worth: the average and the live prices, with the buttons to reload and sell.
+fn draw_set_value(
+    ui: &mut egui::Ui,
+    set: &PrimeSet,
+    market: &MarketInfo,
+    chart_name: &str,
+    actions: &mut DetailActions,
+) {
     widgets::section_label(ui, "Value");
     ui.horizontal(|ui| {
         if let Some(platinum) = set.platinum {
@@ -1053,10 +1104,33 @@ fn draw_set_detail(
             ui.label(egui::RichText::new(listing).color(palette::MUTED));
         }
     });
-    ui.add_space(10.0);
-    draw_price_history(ui, chart_name, market.history.as_ref());
-    ui.add_space(10.0);
+}
 
+/// The set in the detail pane, with what its table shows next to it.
+#[derive(Clone, Copy)]
+struct ShownSet<'a> {
+    set: &'a PrimeSet,
+    inventory: &'a Inventory,
+    market: &'a MarketInfo,
+    /// The item whose price history is charted.
+    chart_name: &'a str,
+}
+
+/// The parts of the set as a table: how many are owned, with buttons to change that, and what
+/// each is worth.
+fn draw_set_parts(
+    ui: &mut egui::Ui,
+    shown: &ShownSet,
+    mastered: bool,
+    actions: &mut DetailActions,
+    changes: &mut Vec<Change>,
+) {
+    let ShownSet {
+        set,
+        inventory,
+        market,
+        chart_name,
+    } = *shown;
     widgets::section_label(ui, "Parts");
     egui::Grid::new(("inventory-parts", &set.name))
         .striped(true)
@@ -1142,16 +1216,6 @@ fn draw_set_detail(
                 ui.end_row();
             }
         });
-
-    if let Some(message) = &market.message {
-        ui.add_space(8.0);
-        let color = if message.is_error {
-            palette::RED
-        } else {
-            palette::MUTED
-        };
-        ui.add(egui::Label::new(egui::RichText::new(&message.text).color(color)).wrap());
-    }
 }
 
 /// Returns true when the user wants to sell the item.
